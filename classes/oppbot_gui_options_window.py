@@ -1,48 +1,54 @@
-import os
-from posixpath import relpath
-import re
-import tkinter
-import logging
+"The window that shows one of the groups of options."
 
-from tkinter import (
-    DISABLED, END, N, E, NORMAL, S, W, WORD, IntVar, Menu, StringVar, Tk, messagebox
-    )
-import tkinter.scrolledtext
+import logging
+import tkinter
 
 from classes.oppbot_gui_options_general import OptionsGeneral
 from classes.oppbot_gui_options_overlay import OptionsOverlay
 from classes.oppbot_gui_options_twitch_chat import OptionsTwitchChat
-from classes.oppbot_settings import Settings
+
+SAVE_DELAY = 500  # milliseconds
+
+OPTIONS = {
+    "general": OptionsGeneral,
+    "twitch": OptionsTwitchChat,
+    "overlay": OptionsOverlay,
+}
+
 
 class GUIOptionsWindow:
     "Graphical User Interface Options Window for the COH Opponent Bot."
 
-    def __init__(self, mainwindow, type="general"):
-        "Create New TopLevel Options Window"
+    def __init__(self, main_window, kind="general"):
+        self.main_window = main_window
+        self.settings = main_window.settings
+        self.waiting_save = None
 
-        self.mainwindow = mainwindow
-        self.settings = Settings()
-
-        self.options_menu = tkinter.Toplevel(mainwindow.master)
-        self.options_menu.protocol(
-            "WM_DELETE_WINDOW",
-            self.on_close_options)
+        self.options_menu = tkinter.Toplevel(main_window.master)
+        self.options_menu.protocol("WM_DELETE_WINDOW", self.on_close_options)
         self.options_menu.title("Options")
+        self.frame = OPTIONS[kind](main_window, self)
+        self.options_menu.focus()
 
-        if type == "general":
-            self.frame_general = OptionsGeneral(self.mainwindow, self.options_menu)
-        if type == "twitch":
-            self.frame_twitch_chat = OptionsTwitchChat(self.mainwindow, self.options_menu)
-        if type == "overlay":
-            self.frame_overlay = OptionsOverlay(self.mainwindow, self.options_menu)
+    def save_later(self):
+        "Saves the settings once the user stops typing for a moment."
+        if self.waiting_save:
+            self.options_menu.after_cancel(self.waiting_save)
+        self.waiting_save = self.options_menu.after(SAVE_DELAY, self._save)
 
-        try:
-            self.options_menu.focus()
-        except Exception as e:
-            logging.error('Exception : %s' , str(e))
+    def _save(self):
+        self.waiting_save = None
+        self.settings.save()
 
     def on_close_options(self):
         "on close options destroy window."
+        if self.waiting_save:
+            self.options_menu.after_cancel(self.waiting_save)
+            self._save()
         self.options_menu.destroy()
-        self.mainwindow.options_menu = None
+        self.main_window.options_menu = None
+        # In case the window is closed in the middle of an edit, which
+        # disables the buttons of the main window.
+        if self.frame.editing:
+            self.main_window.enable_buttons()
         logging.info("Options Window Closed")

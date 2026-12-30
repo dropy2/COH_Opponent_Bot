@@ -87,7 +87,7 @@ Prerequisite : https://obsproject.com/ (download from here, requires the browser
 1. Create a new source of type browser.   
 2. Set the size of the browser to the size of your stream output (eg: 1920 width x 1080 height)
 3. Tick the box for using local file.
-4. Setting the use custom frame rate tick box to true (on) and entering a frame rate of 2 in the FPS field will prevent the overlay from flickering.
+4. Optional : Setting the use custom frame rate tick box to true (on) and entering a low frame rate in the FPS field, such as 2, saves some resources.
 5. Use the file browse button to point the browser at local file overlay.html in the programs base directory. (if overlay.html doesn't exist, run the program once and press test, this will create one)
 7. If the created source doesn't fill the preview screen (it should if you set the resolution correctly) expand the source to overlay/cover the entire preview screen.
 
@@ -113,22 +113,25 @@ PyInstaller version 6.14.1<br>
 <br>
 Python Dependencies :<br>
 <br>
-requests version 2.31.0<br>
-mem_edit version 0.7<br>
-pymem version 1.13.0<br>
+pymem version 1.14.0<br>
+TkToolTip version 1.2.0<br>
 <br>
 These can be installed using pip <br>
 <br>
 "pip install pyinstaller"<br>
-"pip install requests"<br>
-"pip install mem_edit"<br>
 "pip install pymem"<br>
+"pip install TkToolTip"<br>
 <br>
 On Windows you can compile a single executable using pyinstaller, the commands can be executed in the build.bat batch file.
 pyinstaller has a nasty habit of producing programs that immediately get flagged as a virus by windows anti virus.
 An exception must be added the the windows defender in order to use the program as an .exe or it will most likely be automatically 
 quarantined by the operating system. 
 
+
+
+To run the tests use "python -m unittest". They don't need the game.
+
+See CHANGES.md for what is different from the original program.
 
 
 Enjoy, 

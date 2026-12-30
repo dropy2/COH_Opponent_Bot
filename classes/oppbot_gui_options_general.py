@@ -1,123 +1,46 @@
-import os
-from posixpath import relpath
-import re
-import tkinter
+"The general options."
+
 import logging
+import tkinter
+from tkinter import E, W, IntVar, messagebox
 
-from tkinter import (
-    DISABLED, END, N, E, NORMAL, S, W, WORD, IntVar, Menu, StringVar, Tk, messagebox
-    )
-import tkinter.scrolledtext
+from classes.oppbot_logging import enable_logging
+from classes.oppbot_settings import DEFAULTS
 
-from classes.oppbot_settings import Settings
 
 class OptionsGeneral:
-    "Graphical User Interface Options Window for the COH Opponent Bot."
+    "General options of the COH Opponent Bot."
 
-    def __init__(self,main_window, parent_frame):
-        "Twitch Chat Options"
+    editing = False
 
+    def __init__(self, main_window, options_window):
         self.main_window = main_window
-        self.parent_frame = parent_frame
-        self.settings = Settings()
+        self.settings = main_window.settings
+        self.window = options_window.options_menu
 
         self.frame = tkinter.LabelFrame(
-        self.parent_frame,
-        text="General Options",
-        padx=5,
-        pady=5)
-
+            self.window,
+            text="General Options",
+            padx=5,
+            pady=5)
         self.frame.grid(sticky=W+E)
 
-        v = int(bool(self.settings.data.get('automaticTrigger')))
-        self.intvar_automatic_trigger = IntVar(value=v)
+        self.intvar_automatic_trigger = self._create_check(
+            'automaticTrigger', "Automatic Trigger", self.save_toggles)
+        self.intvar_console_display_bool = self._create_check(
+            'raw_irc_console_display', "Raw IRC Log To Console",
+            self.save_toggles)
+        self.intvar_log_errors_to_file = self._create_check(
+            'logErrorsToFile', "Log Errors To File",
+            self.toggle_log_errors_to_file)
+        self.intvar_http_server_enabled = self._create_check(
+            'http_server_enabled', "Enable HTTP Server",
+            self.http_server_toggled)
 
-        v = int(bool(self.settings.data.get('logErrorsToFile')))
-        self.intvar_log_errors_to_file = IntVar(value=v)
+        # HTTP Server Port
 
-        v = int(bool(self.settings.data.get('raw_irc_console_display')))
-        self.intvar_console_display_bool = IntVar(value=v)
-
-        v = int(bool(self.settings.data.get('http_server_enabled')))
-        self.intvar_http_server_enabled = IntVar(value=v)
-
-        v = int(self.settings.data.get('http_server_port'))
-        self.intvar_http_server_port = IntVar(value=v)
-
-        # Add close function to the window
-        #self.parent_frame.protocol("WM_DELETE_WINDOW", self.on_closing)
-
-
-        #try:
-        #    v = int(self.settings.data.get('pollMethod'))
-        #except TypeError:
-        #    v = 0
-        #self.intvar_poll_method = IntVar(value=v)
-
-        #self.frame_radio = tkinter.LabelFrame(
-        #    self.frame,
-        #    text="Mode",
-        #    padx=5,
-        #    pady=5)
-        #self.frame_radio.grid(sticky=W+E)
-
-        #self.radio_button_1 = tkinter.Radiobutton(
-        #    self.frame_radio,
-        #    text="Inspect Game Memory",
-        #    variable=self.intvar_poll_method,
-        #    value=0,
-        #    command=self.save_toggles)
-
-        #self.radio_button_1.grid( sticky= W )
-
-        #self.radio_button_2 = tkinter.Radiobutton(
-        #    self.frame_radio,
-        #    text="Poll Warning File",
-        #    variable=self.intvar_poll_method,
-        #    value=1,
-        #    command=self.save_toggles)
-
-        #self.radio_button_2.grid( sticky= W )
-
-
-        self.check_automatic_trigger = tkinter.Checkbutton(
-            self.frame,
-            text="Automatic Trigger",
-            variable=self.intvar_automatic_trigger,
-            command=self.save_toggles)
-        self.check_automatic_trigger.grid(sticky=W)
-
-        # Console Display Check
-
-        self.check_raw_console_display = tkinter.Checkbutton(
-            self.frame,
-            text="Raw IRC Log To Console",
-            variable=self.intvar_console_display_bool,
-            command=self.save_toggles)
-        self.check_raw_console_display.grid(sticky=W)
-
-        # Log Errors Check
-
-        self.check_log_error_to_file = tkinter.Checkbutton(
-            self.frame,
-            text="Log Errors To File",
-            variable=self.intvar_log_errors_to_file,
-            command=self.toggle_log_errors_to_file
-        )
-        self.check_log_error_to_file.grid(sticky=W)
-
-
-        # HTML Server Check
-
-        self.check_http_server_enabled = tkinter.Checkbutton(
-            self.frame,
-            text="Enable HTTP Server",
-            variable=self.intvar_http_server_enabled,
-            command=self.html_server_toggled
-        )
-        self.check_http_server_enabled.grid(sticky=W)
-
-        # HTML Server Port
+        self.intvar_http_server_port = IntVar(
+            value=self.settings.get_int('http_server_port'))
         self.label_http_server_port = tkinter.Label(
             self.frame,
             text="HTTP Server Port (1024 to 65535):")
@@ -126,83 +49,75 @@ class OptionsGeneral:
             self.frame,
             textvariable=self.intvar_http_server_port,
             width=5)
-        self.entry_http_server_port.bind(
-            "<Return>",
-            self.save_port)
+        self.entry_http_server_port.bind("<Return>", self.save_port)
         self.entry_http_server_port.grid(row=5, column=1, sticky=W)
 
-    def save_port(self, event=None):
-            "Validate and save the HTTP Server Port."
-            try:
-                port = int(self.intvar_http_server_port.get())
-                if 1024 <= port <= 65535:
-                    self.settings.data['http_server_port'] = port
-                    self.settings.save()
-                    logging.info(f"HTTP Server Port set to {port}")
-                    if self.intvar_http_server_enabled.get():
-                        messagebox.showinfo(
-                            "HTTP Server Port Updated",
-                            f"HTTP Server Port has been set to {port}.\n"
-                            "Toggle the HTTP Server off and on to apply changes.")
+    def _create_check(self, setting, text, command) -> IntVar:
+        "Creates the check box for a setting."
+        variable = IntVar(value=int(bool(self.settings.data.get(setting))))
+        check = tkinter.Checkbutton(
+            self.frame,
+            text=text,
+            variable=variable,
+            command=command)
+        check.grid(sticky=W)
+        return variable
 
-                    self.parent_frame.focus()  # Return focus to the parent frame
-                    return True
-                else:
-                    messagebox.showerror("Invalid Port", "Port must be between 1024 and 65535.")
-                    try:
-                        # Reset to the last valid port
-                        self.intvar_http_server_port.set(int(self.settings.data.get('http_server_port')))
-                    except (TypeError, ValueError):
-                        # If the last valid port is not set, reset to a default value
-                        self.intvar_http_server_port.set(8888)
-                    return False
-            except ValueError:
-                messagebox.showerror("Invalid Input", "Please enter a valid port number.")
-                try:
-                    self.intvar_http_server_port.set(int(self.settings.data.get('http_server_port')))
-                except (TypeError, ValueError):
-                    # If the last valid port is not set, reset to a default value
-                    self.intvar_http_server_port.set(8888)
-                return False
-        
-    def html_server_toggled(self):
-        "Change preference for HTML Server."
-        if (bool(self.intvar_http_server_enabled.get())):
-            logging.info("HTML Server Enabled")
-            self.main_window.http_server_start()
+    def save_port(self, event=None) -> bool:
+        "Validate and save the HTTP Server Port."
+        try:
+            port = int(self.intvar_http_server_port.get())
+        except (tkinter.TclError, ValueError):
+            messagebox.showerror(
+                "Invalid Input", "Please enter a valid port number.")
+            self._restore_port()
+            return False
+        if not 1024 <= port <= 65535:
+            messagebox.showerror(
+                "Invalid Port", "Port must be between 1024 and 65535.")
+            self._restore_port()
+            return False
+
+        self.settings.data['http_server_port'] = port
+        self.settings.save()
+        logging.info("HTTP Server Port set to %s", port)
+        if self.intvar_http_server_enabled.get():
+            messagebox.showinfo(
+                "HTTP Server Port Updated",
+                f"HTTP Server Port has been set to {port}.\n"
+                "Toggle the HTTP Server off and on to apply changes.")
+        self.window.focus()
+        return True
+
+    def _restore_port(self):
+        "Shows the last valid port."
+        port = self.settings.get_int('http_server_port')
+        if not 1024 <= port <= 65535:
+            port = DEFAULTS['http_server_port']
+        self.intvar_http_server_port.set(port)
+
+    def http_server_toggled(self):
+        "Starts or stops the HTTP Server."
+        if self.intvar_http_server_enabled.get():
+            if not self.main_window.http_server_start():
+                self.intvar_http_server_enabled.set(0)
         else:
-            logging.info("HTML Server Disabled")
             self.main_window.http_server_stop()
-
         self.save_toggles()
-
 
     def toggle_log_errors_to_file(self):
         "Change preference for logging errors to file."
-
-        if (bool(self.intvar_log_errors_to_file.get())):
-            logging.getLogger().disabled = False
-            logging.info("Logging Started")
-            logging.info(self.settings.privatedata.get("version_number"))
-        else:
-            logging.info("Stop Logging")
-            logging.getLogger().disabled = True
-
+        enable_logging(bool(self.intvar_log_errors_to_file.get()))
         self.save_toggles()
 
     def save_toggles(self):
         "saves all toggles."
-
-        self.settings.data['automaticTrigger'] = (
-            bool(self.intvar_automatic_trigger.get()))
-
-        self.settings.data['logErrorsToFile'] = (
-            bool(self.intvar_log_errors_to_file.get()))
-
-        self.settings.data['raw_irc_console_display'] = (
-            bool(self.intvar_console_display_bool.get()))
-        
-        self.settings.data['http_server_enabled'] = (
-            bool(self.intvar_http_server_enabled.get()))
-        
+        self.settings.data.update({
+            'automaticTrigger': bool(self.intvar_automatic_trigger.get()),
+            'logErrorsToFile': bool(self.intvar_log_errors_to_file.get()),
+            'raw_irc_console_display':
+                bool(self.intvar_console_display_bool.get()),
+            'http_server_enabled':
+                bool(self.intvar_http_server_enabled.get()),
+        })
         self.settings.save()

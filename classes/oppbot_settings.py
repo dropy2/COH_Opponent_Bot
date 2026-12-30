@@ -1,476 +1,292 @@
-import logging
-import json  # for loading and saving data to a convenient json file
-import os.path
-import ssl  # required for urllib certificates
-import urllib.request  # more for loadings jsons from urls
-import winreg  # to get steamlocation automatically
-import platform
-import html
-import ctypes.wintypes
+"Settings that are shared by the whole program."
 
-# for finding the windows home directory will throw error on linux
+import copy
+import ctypes
+import ctypes.wintypes
+import json
+import logging
+import os
+import platform
+import threading
+import urllib.parse
+import winreg
+
+from classes.oppbot_files import write_text
+
+SETTINGS_FILE = "data.json"
+
+# The number that every individual steam64ID is offset from.
+STEAM_ID64_BASE = 76561197960265728
+
+GAME_FOLDER = r"steamapps\common\Company of Heroes Relaunch"
+UCS_FILE = r"CoH\Engine\Locale\English\RelicCOH.English.ucs"
+PLAYBACK_FOLDER = "\\My Games\\Company of Heroes Relaunch\\playback\\"
+
+DEFAULTS = {
+    'botUserName': "",
+    'botOAuthKey': "",
+    'whisperTo': "xcoinbetbot",
+    'showOwn': False,
+    'logErrorsToFile': False,
+    'filePollInterval': 10,
+    'showSteamProfile': False,
+    'automaticTrigger': True,
+    'clearOverlayAfterGameOver': True,
+    'pollMethod': 0,
+    'steamFolder': "",
+    'cohPath': "",
+    'cohUCSPath': "",
+    'playbackPath': "",
+    'raw_irc_console_display': False,
+    'enable_overlay': True,
+    'enable_twitch_bot': True,
+
+    # local http server settings
+    'http_server_enabled': False,
+    'http_server_port': 8888,
+
+    # overlay formats for the player's own team
+    'overlay_default_left_pf': "$FACTIONICON$ $NAME$<BR>",
+    'overlay_1v1_left_pf':
+        "$NAME$ ($FLAGICON$) $LEVELICON$ $RANK$ $FACTIONICON$<BR>",
+    'overlay_2v2_left_pf':
+        "$NAME$ ($FLAGICON$) $LEVELICON$ $RANK$ $FACTIONICON$<BR>",
+    'overlay_3v3_left_pf':
+        "$NAME$ ($FLAGICON$) $LEVELICON$ $FACTIONICON$<BR>",
+    'overlay_4v4_left_pf': "$NAME$ $FACTIONICON$<BR>",
+    'overlay_custom_left_pf':
+        "$NAME$ ($FLAGICON$) $LEVELICON$ $FACTIONICON$<BR>",
+    'mirrorLeftToRightOverlay': True,
+
+    # overlay formats for the opponent's team
+    'overlay_default_right_pf': "$NAME$ $FACTIONICON$<BR>",
+    'overlay_1v1_right_pf':
+        "$FACTIONICON$ $RANK$ $LEVELICON$ ($FLAGICON$) $NAME$<BR>",
+    'overlay_2v2_right_pf':
+        "$FACTIONICON$ $RANK$ $LEVELICON$ ($FLAGICON$) $NAME$<BR>",
+    'overlay_3v3_right_pf':
+        "$FACTIONICON$ $LEVELICON$ ($FLAGICON$) $NAME$<BR>",
+    'overlay_4v4_right_pf': "$FACTIONICON$ $NAME$<BR>",
+    'overlay_custom_right_pf': "$FACTIONICON$ ($FLAGICON$) $NAME$<BR>",
+
+    # format of the stats page
+    'overlay_display_pf': (
+        "Name : $NAME$<BR>\n"
+        "Faction : $FACTION$<BR>\n"
+        "Country : $COUNTRY$<BR>\n"
+        "<BR>\n"
+        "Match Type : $MATCHTYPE$<BR>\n"
+        "<BR>\n"
+        "Wins : $WINS$<BR>\n"
+        "Losses : $LOSSES$<BR>\n"
+        "Disputes : $DISPUTES$<BR>\n"
+        "Streak : $STREAK$<BR>\n"
+        "Drops : $DROPS$<BR>\n"
+        "Rank : $RANK$<BR>\n"
+        "Level : $LEVEL$<BR>\n"
+        "W/L Ratio : $WLRATIO$<BR>\n"
+        "<BR>\n"
+        "Total Wins : $TOTALWINS$<BR>\n"
+        "Total Losses : $TOTALLOSSES$<BR>\n"
+        "Total Win/Loss Ratio : $TOTALWLRATIO$<BR>\n"
+        "<BR>\n"
+        "Flag : $FLAGICON$<BR>\n"
+        "Faction : $FACTIONICON$<BR>\n"
+        "Level : $LEVELICON$<BR>\n"
+        "<BR>\n"
+        "$COHSTATSLINK$<BR>\n"
+        "$STEAMPROFILE$<BR>\n"
+        "<BR>\n"
+        "<BR>\n"),
+
+    'css_style_custom': os.path.normpath("styles/overlay_style.css"),
+    'css_style_display': os.path.normpath("styles/overlay_display_style.css"),
+
+    # what to show on the stats page, -1 means all
+    'display_match_type': -1,
+    'display_faction': -1,
+
+    # format of the twitch chat output
+    'chat_custom_pf': (
+        "$NAME$ : $COUNTRY$ : $FACTION$ : $MATCHTYPE$"
+        " Rank $RANK$ : lvl $LEVEL$ : $STEAMPROFILE$"),
+
+    'steamNumber': None,  # 17 digits
+    'steamAlias': None,
+    'channel': None,
+    'stat_request_number': None,
+
+    'useCustomPreFormat': True,
+    'automaticSetBettingOdds': False,
+    'writeIWonLostInChat': False,
+    'writePlaceYourBetsInChat': False,
+}
+
+# The variables that can be used in the formats.
+TEXT_VARIABLES = (
+    '$NAME$', '$FACTION$', '$COUNTRY$', '$TOTALWINS$', '$TOTALLOSSES$',
+    '$TOTALWLRATIO$', '$WINS$', '$LOSSES$', '$DISPUTES$', '$STREAK$',
+    '$DROPS$', '$RANK$', '$LEVEL$', '$WLRATIO$', '$MATCHTYPE$',
+    '$STEAMPROFILE$', '$COHSTATSLINK$', '$STEAMID$')
+IMAGE_VARIABLES = ('$FLAGICON$', '$FACTIONICON$', '$LEVELICON$')
 
 
 class Settings:
-    "Shared Settings Saved to and Loaded from file."
+    """Shared settings, saved to and loaded from file.
+
+    The program makes one of these and passes it around, so that a change
+    made in one place is seen everywhere.
+    """
 
     def __init__(self):
+        self._lock = threading.RLock()
+        self.data = copy.deepcopy(DEFAULTS)
+        self.privatedata = {
+            # Manually update for about box.
+            'version_number': "5.3.1",
+            'build_date': "07-JUL-2025",
 
-        # Set default Variables
-        self.data = {}
-        self.privatedata = {}
+            # The default username and password used to connect to IRC.
+            # This is a multi-user throw away account, so that the bot works
+            # without having to set up an account for it. Keep it here.
+            'IRCnick': 'COHopponentBot',
+            'IRCpassword': "oauth:6lwp9xs2oye948hx2hpv5hilldl68g",
 
-        # Manually update for about box.
-        self.privatedata['version_number'] = "5.3.1"
-        self.privatedata['build_date'] = "07-JUL-2025"
+            # devMode flag for extra options, False for normal operation.
+            'devMode': False,
 
-        # custom display toggles
-        # what to show in stat string constuct
+            'IRCserver': 'irc.chat.twitch.tv',
+            'IRCport': 6697,
+            'adminUserName': 'xcomreborn',
 
-        self.data['botUserName'] = ""
-        self.data['botOAuthKey'] = ""
-        self.data['whisperTo'] = "xcoinbetbot"
-        self.data['showOwn'] = False
-        self.data['logErrorsToFile'] = False
-        self.data['filePollInterval'] = 10
-        self.data['showSteamProfile'] = False
-        self.data['automaticTrigger'] = True
-        self.data['clearOverlayAfterGameOver'] = True
-        self.data['pollMethod'] = int(0)
-        self.data['steamFolder'] = ""
-        self.data['cohPath'] = ""
-        self.data['cohUCSPath'] = ""
-        self.data['playbackPath'] = ""
-        self.data['raw_irc_console_display'] = False
-        self.data['enable_overlay'] = True
-        self.data['enable_twitch_bot'] = True
-        # local html server settings
-        self.data['http_server_enabled'] = False
-        self.data['http_server_port'] = 8888
+            # Append a steam64ID number
+            'relicServerProxyStatRequest': (
+                "https://xcoins.co.uk/relicLink.php?token=example"
+                f"&comments={self._user_info()}"
+                "&steamUserID="),
+        }
 
-        temp = "$FACTIONICON$ $NAME$<BR>"
-        self.data['overlay_default_left_pf'] = temp
-        temp = "$NAME$ ($FLAGICON$) $LEVELICON$ $RANK$ $FACTIONICON$<BR>"
-        self.data['overlay_1v1_left_pf'] = temp
-        self.data['overlay_2v2_left_pf'] = temp
-        temp = "$NAME$ ($FLAGICON$) $LEVELICON$ $FACTIONICON$<BR>"
-        self.data['overlay_3v3_left_pf'] = temp
-        temp = "$NAME$ $FACTIONICON$<BR>"
-        self.data['overlay_4v4_left_pf'] = temp
-        temp = "$NAME$ ($FLAGICON$) $LEVELICON$ $FACTIONICON$<BR>"
-        self.data['overlay_custom_left_pf'] = temp
-
-        self.data['mirrorLeftToRightOverlay'] = True
-
-        temp = "$NAME$ $FACTIONICON$<BR>"
-        self.data['overlay_default_right_pf'] = temp
-        temp = "$FACTIONICON$ $RANK$ $LEVELICON$ ($FLAGICON$) $NAME$<BR>"
-        self.data['overlay_1v1_right_pf'] = temp
-        self.data['overlay_2v2_right_pf'] = temp
-        temp = "$FACTIONICON$ $LEVELICON$ ($FLAGICON$) $NAME$<BR>"
-        self.data['overlay_3v3_right_pf'] = temp
-        temp = "$FACTIONICON$ $NAME$<BR>"
-        self.data['overlay_4v4_right_pf'] = temp
-        temp = "$FACTIONICON$ ($FLAGICON$) $NAME$<BR>"
-        self.data['overlay_custom_right_pf'] = temp
-
-        temp = ("Name : $NAME$<BR>\n"
-                "Faction : $FACTION$<BR>\n"
-                "Country : $COUNTRY$<BR>\n"
-                "<BR>\n"
-                "Match Type : $MATCHTYPE$<BR>\n"
-                "<BR>\n"
-                "Wins : $WINS$<BR>\n"
-                "Losses : $LOSSES$<BR>\n"
-                "Disputes : $DISPUTES$<BR>\n"
-                "Streak : $STREAK$<BR>\n"
-                "Drops : $DROPS$<BR>\n"
-                "Rank : $RANK$<BR>\n"
-                "Level : $LEVEL$<BR>\n"
-                "W/L Ratio : $WLRATIO$<BR>\n"
-                "<BR>\n"
-                "Total Wins : $TOTALWINS$<BR>\n"
-                "Total Losses : $TOTALLOSSES$<BR>\n"
-                "Total Win/Loss Ratio : $TOTALWLRATIO$<BR>\n"
-                "<BR>\n"
-                "Flag : $FLAGICON$<BR>\n"
-                "Faction : $FACTIONICON$<BR>\n"
-                "Level : $LEVELICON$<BR>\n"
-                "<BR>\n"
-                "$COHSTATSLINK$<BR>\n"
-                "$STEAMPROFILE$<BR>\n"
-                "<BR>\n"
-                "<BR>\n")        
-        self.data['overlay_display_pf'] = temp
-
-        temp = os.path.normpath("styles/overlay_style.css")
-        self.data['css_style_custom'] = temp
-        
-        temp = os.path.normpath("styles/overlay_display_style.css")
-        self.data['css_style_display'] = temp
-
-        self.data['display_match_type'] = -1
-        self.data['display_faction'] = -1
-
-
-        temp = (
-            "$NAME$ : $COUNTRY$ : $FACTION$ : $MATCHTYPE$"
-            " Rank $RANK$ : lvl $LEVEL$ : $STEAMPROFILE$"
-        )
-        self.data['chat_custom_pf'] = temp
-
-        # your personal steam number
-        self.data['steamNumber'] = None
-        # 'EnterYourSteamNumberHere (17 digits)'
-        self.data['steamAlias'] = None
-        # 'EnterYourSteamAliasHere'  # eg 'xereborn'
-        self.data['channel'] = None
-        # 'EnterYourChannelNameHere'  # eg 'xereborn'
-        self.data['stat_request_number'] = None
-
-        # deprecated items
-        self.data['useCustomPreFormat'] = True
-        self.data['automaticSetBettingOdds'] = False
-        self.data['writeIWonLostInChat'] = False
-        self.data['writePlaceYourBetsInChat'] = False        
-
-        # IRC connection variables
-        self.privatedata['IRCnick'] = 'COHopponentBot'
-        # The default username used to connect to IRC.
-        oauth = "oauth:6lwp9xs2oye948hx2hpv5hilldl68g"
-        self.privatedata['IRCpassword'] = oauth
-        # The default password used to connect to IRC
-        # using the username above.
-        # yes I know you shouldn't post oauth codes to github
-        # but I don't think this matters because this is a
-        # multi-user throw away account... lets see what happens.
-        self.privatedata['devMode'] = False
-        # devMode flag for extra addin options set False for normal
-        # opperation.
-
-        self.privatedata['IRCserver'] = 'irc.twitch.tv'
-        self.privatedata['IRCport'] = 6667
-        self.privatedata['adminUserName'] = 'xcomreborn'
-
-        # User information for server identification and authorisation
-        userInfo = ",".join(platform.uname()) + "," + os.getlogin()
-        userInfo = html.escape(userInfo)
-        self.privatedata['userInfo'] = userInfo.replace(" ", "%20")
-
-        # Append a steam64ID number
-        self.privatedata['relicServerProxyStatRequest'] = (
-            "https://xcoins.co.uk/relicLink.php?token=example"
-            f"&comments={self.privatedata.get('userInfo')}"
-            "&steamUserID="
-        )
-
-        # Returns all available leaderboards
-        self.privatedata['relicServerProxyLeaderBoards'] = (
-            "https://xcoins.co.uk/relicLink.php?token=example"
-            f"&comments={self.privatedata.get('userInfo')}"
-            "&availableLeaderboards=true"
-        )
-
-        # The following are here for refence only and not
-        # actually used in this program
-
-        # Append a relic profile ID number
-        self.privatedata['relicServerProxyStatRequestByProfileID'] = (
-            "https://xcoins.co.uk/relicLink.php?token=example"
-            f"&comments={self.privatedata.get('userInfo')}"
-            "&profile_ids="
-        )
-
-        # Append a steam64ID number
-        self.privatedata['relicServerProxyMatchHistoryRequest'] = (
-            "https://xcoins.co.uk/relicLink.php?token=example"
-            f"&comments={self.privatedata.get('userInfo')}"
-            "&matchHistory="
-        )
-
-        # Append a steam64ID number
-        self.privatedata['relicServerProxySteamSummary'] = (
-            "https://xcoins.co.uk/relicLink.php?token=example"
-            f"&comments={self.privatedata.get('userInfo')}"
-            "&playerSteamSummary="
-        )
-
-        # Append a steam64ID number
-        self.privatedata['relicServerProxyAvatarStat'] = (
-            "https://xcoins.co.uk/relicLink.php?token=example"
-            f"&comments={self.privatedata.get('userInfo')}"
-            "&avatarStat="
-        )
-
-        # Append a steam user name returns nearest match
-        self.privatedata['relicServerProxyStatRequestByName'] = (
-            "https://xcoins.co.uk/relicLink.php?token=example"
-            f"&comments={self.privatedata.get('userInfo')}"
-            "&search="
-        )
-
-        # location of the COH log file
-        CSIDL_PERSONAL = 5       # My Documents
-        SHGFP_TYPE_CURRENT = 0   # Get current, not default value
-
-
-        # These string formatting dictionary default values are used
-        # to create the references for the string preformats in the GUI
-        # the actual html values are created later.
-        self.stringFormattingDictionary = {}
-        self.stringFormattingDictionary['$NAME$'] = None
-        self.stringFormattingDictionary['$FACTION$'] = None
-        self.stringFormattingDictionary['$COUNTRY$'] = None
-        self.stringFormattingDictionary['$TOTALWINS$'] = None
-        self.stringFormattingDictionary['$TOTALLOSSES$'] = None
-        self.stringFormattingDictionary['$TOTALWLRATIO$'] = None
-
-        self.stringFormattingDictionary['$WINS$'] = None
-        self.stringFormattingDictionary['$LOSSES$'] = None
-        self.stringFormattingDictionary['$DISPUTES$'] = None
-        self.stringFormattingDictionary['$STREAK$'] = None
-        self.stringFormattingDictionary['$DROPS$'] = None
-        self.stringFormattingDictionary['$RANK$'] = None
-        self.stringFormattingDictionary['$LEVEL$'] = None
-        self.stringFormattingDictionary['$WLRATIO$'] = None
-
-        self.stringFormattingDictionary['$MATCHTYPE$'] = None
-        self.stringFormattingDictionary['$STEAMPROFILE$'] = None
-        self.stringFormattingDictionary['$COHSTATSLINK$'] = None
-        self.stringFormattingDictionary['$STEAMID$'] = None
-
-
-        self.imageOverlayFormattingDictionary = {}
-        self.imageOverlayFormattingDictionary['$FLAGICON$'] = None
-        self.imageOverlayFormattingDictionary['$FACTIONICON$'] = None
-        self.imageOverlayFormattingDictionary['$LEVELICON$'] = None
-
-        # load all the values saved in the data.json file
         self.load()
+        self._find_steam_number()
+        if not self.data['cohPath'] or not self.data['cohUCSPath']:
+            self._find_game()
+        self._find_playback_folder()
 
-        # the following is windows specific code
-        # sets steamNumber
-        # connecting to key in registry
-        # get current user steamID64
+    @staticmethod
+    def _user_info() -> str:
+        "User information that the stats server asks for."
         try:
-            if not self.data.get('steamNumber'):
+            login = os.getlogin()
+        except OSError:
+            login = ""
+        return urllib.parse.quote(
+            ",".join((*platform.uname(), login)), safe=",()")
 
-                access_registry = winreg.ConnectRegistry(
-                    None,
-                    winreg.HKEY_CURRENT_USER
-                )
-                access_key = winreg.OpenKey(
-                    access_registry,
-                    r"SOFTWARE\Valve\Steam\ActiveProcess"
-                )
-                regsteaminfo = winreg.QueryValueEx(access_key, "ActiveUser")
-                id3number = int(regsteaminfo[0])
-                steamid3 = "[U:1:" + str(regsteaminfo[0]) + "]"
+    # Loading and saving
 
-                # steamID64 are all offset from this value
-                ID64_BASE = 76561197960265728
-                account_type = id3number % 2
-                account_id = (id3number - account_type) // 2
-                id64 = ID64_BASE + (account_id * 2) + account_type
-
-                self.data['steamNumber'] = id64
-                self.data['stat_request_number'] = id64
-
-        except TypeError as e:
-            pass
-
-        # Set the location of cohPath from all steam folder installations
-        # Set cohPath
-        # Set cohUCSPath
-        # Set steamFolder
-        if (not self.data.get('cohPath')) or (not self.data.get('cohUCSPath')):
-            # connecting to key in registry
-            try:
-                # 64 bit windows
-                access_registry = winreg.ConnectRegistry(
-                    None,
-                    winreg.HKEY_LOCAL_MACHINE
-                )
-                access_key = winreg.OpenKey(
-                    access_registry,
-                    r"SOFTWARE\WOW6432Node\Valve\Steam"
-                )
-                steam_path = winreg.QueryValueEx(access_key, "InstallPath")
-                if steam_path:
-                    self.data['steamFolder'] = steam_path[0]
-            except Exception as e:
-                pass
-            try:
-                # 32 bit windows
-                access_registry = winreg.ConnectRegistry(
-                    None,
-                    winreg.HKEY_LOCAL_MACHINE
-                )
-                access_key = winreg.OpenKey(
-                    access_registry,
-                    r"SOFTWARE\Valve\Steam"
-                )
-                steam_path = winreg.QueryValueEx(access_key, "InstallPath")
-                if steam_path:
-                    self.data['steamFolder'] = steam_path[0]
-            except Exception as e:
-                pass
-
-            libraryFolder = "\\steamapps\\libraryfolders.vdf"
-            filePath = self.data.get('steamFolder') + libraryFolder
-            steamlibraryBases = []
-
-            if self.data.get('steamFolder'):
-                steamlibraryBases.append(self.data['steamFolder'])
-
-            # Get all steam library install locations
-            try:
-                if (os.path.isfile(filePath)):
-                    with open(filePath) as f:
-                        for line in f:
-                            words = line.split()
-                            try:
-                                if "path" in line:
-                                    location = " ".join(words[1:]).replace(
-                                        '"',
-                                        ""
-                                    )
-                                    steamlibraryBases.append(location)
-                            except Exception as e:
-                                logging.error(str(e))
-
-                # Assign check each library install file
-                # for the location of cohPath
-                for steamBase in steamlibraryBases:
-                    gameLoc = (
-                        "\\steamapps\\common\\Company of Heroes Relaunch"
-                        "\\RelicCOH.exe"
-                    )
-                    cohPath = steamBase + gameLoc
-                    if (os.path.isfile(cohPath)):
-                        self.data['cohPath'] = cohPath
-                        langUCS = (
-                            "\\steamapps\\common\\Company of Heroes"
-                            " Relaunch\\CoH\\Engine\\Locale\\English"
-                            "\\RelicCOH.English.ucs"
-                        )
-                        ucsPath = steamBase + langUCS
-                        if (os.path.isfile(ucsPath)):
-                            self.data['cohUCSPath'] = ucsPath
-                            logging.info(f"ucsPath {ucsPath}")
-
-            except Exception as e:
-                logging.error("Problem in load")
-                logging.error(str(e))
-                logging.exception("Exception : ")
-
-        if (
-            not self.data.get('channel')
-            and not self.data.get('alias')
-        ):
-            # Set channel
-            # Set steamAlias
-            # attempt to get userName from steamNumber
-            try:
-                statString = "/steam/" + str(self.data['steamNumber'])
-                if (
-                    not os.environ.get('PYTHONHTTPSVERIFY', '')
-                    and getattr(ssl, '_create_unverified_context', None)
-                ):
-                    context = ssl._create_unverified_context
-                    ssl._create_default_https_context = context
-                # ensure steam64Number is valid
-                # check stat number is 17 digit and can be converted
-                # to int if not int
-                steam64ID = str(self.data['steamNumber'])
-                stringLength = len(steam64ID)
-                assert(stringLength == 17)
-                assert(int(steam64ID))
-
-                response = urllib.request.urlopen(
-                    str(self.privatedata.get('relicServerProxyStatRequest'))
-                    + str(self.data['steamNumber'])
-                    + f"&steamNumber={self.data.get('steamNumber')}"
-                    + f"&version={self.privatedata.get('version_number')}"
-
-                ).read()
-                statdata = json.loads(response.decode('utf-8'))
-                if (statdata['result']['message'] == "SUCCESS"):
-                    logging.info("statdata load succeeded")
-                    if statdata['statGroups'][0]['members'][0]['alias']:
-                        for item in statdata['statGroups']:
-                            for value in item['members']:
-                                if (value['name'] == statString):
-                                    self.data['channel'] = value['alias']
-                                    self.data['steamAlias'] = value['alias']
-            except Exception as e:
-                logging.error(str(e))
-                logging.exception("Exception : ")
-
-        # set playback path
+    def load(self, filePath=SETTINGS_FILE) -> bool:
+        """Loads the settings in a file. Settings that the file doesn't have
+        keep their value, so files from other versions can be used."""
+        if not os.path.isfile(filePath):
+            return False
         try:
-            CSIDL_PERSONAL = 5       # My Documents
-            SHGFP_TYPE_CURRENT = 0   # Get current, not default value
+            with open(filePath, encoding="utf-8") as json_file:
+                data = json.load(json_file)
+            if not isinstance(data, dict):
+                raise ValueError("not a settings file")
+        except (OSError, ValueError):
+            logging.exception("Could not load settings from %s", filePath)
+            return False
+        with self._lock:
+            for key, value in data.items():
+                if key in DEFAULTS:
+                    self.data[key] = value
+                else:
+                    logging.info("Ignored unknown setting %s", key)
+        return True
 
-            buf = ctypes.create_unicode_buffer(ctypes.wintypes.MAX_PATH)
-
-            ctypes.windll.shell32.SHGetFolderPathW(
-                None,
-                CSIDL_PERSONAL,
-                None,
-                SHGFP_TYPE_CURRENT,
-                buf
-            )
-
-            loc = "\\My Games\\Company of Heroes Relaunch\\playback\\"
-            playback_path = buf.value + loc
-            self.data['playbackPath'] = playback_path
-
-        except Exception as e:
-            logging.error(str(e))
-            logging.exception("Exception : ")
-
-
-    def load(self, filePath="data.json"):
+    def save(self, filePath=SETTINGS_FILE):
+        "Saves the settings to a file."
         try:
-            if (os.path.isfile(filePath)):
-                with open(filePath) as json_file:
-                    data = json.load(json_file)
-                    success = self.check_data_integrity(data)
-                    if success:
-                        self.data = data
-                        logging.info("data loaded sucessfully")
-                        return True
-                    else:
-                        logging.info("data not loaded")
-                        return False
-        except Exception as e:
-            logging.error("Problem in load")
-            logging.error(str(e))
-            logging.exception("Exception : ")
+            with self._lock:
+                write_text(filePath, json.dumps(self.data))
+        except OSError:
+            logging.exception("Could not save settings to %s", filePath)
 
-    def check_data_integrity(self, data):
-        success = True
-        for key, value in data.items():
-            if key not in self.data:
-                logging.error(f"Key missing from data.json {str(key)}")
-                success = False
+    def get_int(self, key) -> int:
+        "Returns a setting as a number, or its default if it isn't one."
+        try:
+            return int(self.data[key])
+        except (TypeError, ValueError):
+            return DEFAULTS[key]
+
+    # Finding values on this computer
+
+    @staticmethod
+    def _read_registry(root, path, name):
+        "Returns a value from the registry, or None."
+        try:
+            with winreg.OpenKey(root, path) as key:
+                return winreg.QueryValueEx(key, name)[0]
+        except OSError:
+            return None
+
+    def _find_steam_number(self):
+        "Uses the steam account that is signed in, if no number is set."
+        if self.data['steamNumber']:
+            return
+        # 0 when nobody is signed in to steam
+        account_id = self._read_registry(
+            winreg.HKEY_CURRENT_USER,
+            r"SOFTWARE\Valve\Steam\ActiveProcess",
+            "ActiveUser")
+        if account_id:
+            steam_number = str(STEAM_ID64_BASE + int(account_id))
+            self.data['steamNumber'] = steam_number
+            self.data['stat_request_number'] = steam_number
+
+    def _steam_libraries(self) -> list:
+        "Returns all the folders that steam installs games in."
+        for path in (r"SOFTWARE\WOW6432Node\Valve\Steam",
+                     r"SOFTWARE\Valve\Steam"):
+            folder = self._read_registry(
+                winreg.HKEY_LOCAL_MACHINE, path, "InstallPath")
+            if folder:
+                self.data['steamFolder'] = folder
                 break
-        return success
+        folder = self.data['steamFolder']
+        if not folder:
+            return []
 
-    def save(self, filePath="data.json"):
+        libraries = [folder]
+        listing = os.path.join(folder, "steamapps", "libraryfolders.vdf")
         try:
-            with open(filePath, 'w') as outfile:
-                json.dump(self.data, outfile)
-        except Exception as e:
-            logging.error("Problem in save")
-            logging.error(str(e))
-            logging.exception("Exception : ")
+            with open(listing, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    # A line looks like: "path"    "D:\\SteamLibrary"
+                    parts = line.split('"')
+                    if len(parts) >= 4 and parts[1] == "path":
+                        libraries.append(parts[3].replace("\\\\", "\\"))
+        except OSError as e:
+            logging.info("Could not read the steam libraries: %s", e)
+        return libraries
 
-    def find_between(self, s, first, last):
-        try:
-            start = s.index(first) + len(first)
-            end = s.index(last, start)
-            return s[start:end]
-        except ValueError:
-            return ""
+    def _find_game(self):
+        "Finds where the game is installed."
+        for library in self._steam_libraries():
+            game_folder = os.path.join(library, GAME_FOLDER)
+            game = os.path.join(game_folder, "RelicCOH.exe")
+            if os.path.isfile(game):
+                self.data['cohPath'] = game
+                ucs = os.path.join(game_folder, UCS_FILE)
+                if os.path.isfile(ucs):
+                    self.data['cohUCSPath'] = ucs
+
+    def _find_playback_folder(self):
+        "Finds the folder where the game keeps its replays."
+        CSIDL_PERSONAL = 5  # My Documents
+        SHGFP_TYPE_CURRENT = 0  # the current, not the default, value
+        documents = ctypes.create_unicode_buffer(ctypes.wintypes.MAX_PATH)
+        ctypes.windll.shell32.SHGetFolderPathW(
+            None, CSIDL_PERSONAL, None, SHGFP_TYPE_CURRENT, documents)
+        self.data['playbackPath'] = documents.value + PLAYBACK_FOLDER

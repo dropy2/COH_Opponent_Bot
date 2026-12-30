@@ -1,26 +1,22 @@
+"The statistics of one player."
+
 import logging
-from classes.oppbot_faction import Faction
+
 from classes.oppbot_faction_result import FactionResult
-from classes.oppbot_match_type import MatchType
+from classes.oppbot_leaderboard_data import LEADERBOARDS
 
 
 class PlayerStat:
     "Human player stats."
 
-    def __init__(self,
-                statdata,
-                availableLeaderboards,
-                steamNumber):
-
-        # steamNumber is required in addition to statData
-        # to compare the steamNumber to the internal profiles
-        # that can contain other profile info
-
+    def __init__(self, statdata, steamNumber):
+        # steamNumber is required in addition to statData to find the right
+        # profile, because the data can contain other profiles as well.
         self.leaderboardData = {}
         self.totalWins = 0
         self.totalLosses = 0
-        self.totalWLRatio = None
-        self.steamNumber = steamNumber
+        self.totalWLRatio = "-"
+        self.steamNumber = str(steamNumber)
         self.profile_id = None
         self.alias = None
         self.country = None
@@ -28,43 +24,34 @@ class PlayerStat:
         self.steamProfileAddress = None
         self.cohstatsLink = None
 
-        statString = "/steam/"+str(steamNumber)
+        self._read_profile(statdata)
+        self._read_leaderboards(statdata)
 
-        result = statdata.get('result')
-        message = result.get('message')
-        if (message == "SUCCESS"):
-            for item in statdata.get('statGroups'):
-                for value in item.get('members'):
-                    if (value.get('name') == statString):
-                        self.profile_id = value.get('profile_id')
-                        self.alias = value.get('alias')
-                        self.steamString = value.get('name')
-                        self.country = value.get('country')
-        else:
-            return
+    def _read_profile(self, statdata):
+        steam_string = f"/steam/{self.steamNumber}"
+        for group in statdata.get('statGroups') or ():
+            for member in group.get('members') or ():
+                if member.get('name') == steam_string:
+                    self.profile_id = member.get('profile_id')
+                    self.alias = member.get('alias')
+                    self.steamString = steam_string
+                    self.country = member.get('country')
+        if self.steamString:
+            self.steamProfileAddress = (
+                f"steamcommunity.com/profiles/{self.steamNumber}")
+            self.cohstatsLink = f"cohstats.com/i?d={self.steamNumber}"
 
-        leaderboards = availableLeaderboards.get('leaderboards')
-        leaderboardStats = statdata.get('leaderboardStats')
-
-        for index, stat in enumerate(leaderboardStats):
-            leaderboard_id = stat.get('leaderboard_id')
-
-            leaderboard = leaderboards[leaderboard_id]
-
-            name = leaderboard.get('name')
-            isranked = leaderboard.get('isranked')
-            lbm = leaderboard.get('leaderboardmap')
-            match_type = MatchType(lbm[0].get('matchtype_id'))
-            faction = Faction(lbm[0].get('race_id'))
-            # make leaderboard
-            self.leaderboardData[index] = (
-            FactionResult(
-
-                faction=faction,
-                matchType=match_type,
-                name=name,
-                leaderboard_id=stat.get(
-                    'leaderboard_id'),
+    def _read_leaderboards(self, statdata):
+        for index, stat in enumerate(statdata.get('leaderboardStats') or ()):
+            leaderboard = LEADERBOARDS.get(stat.get('leaderboard_id'))
+            if not leaderboard:
+                logging.info("Unknown leaderboard in %s", stat)
+                continue
+            result = FactionResult(
+                faction=leaderboard.faction,
+                matchType=leaderboard.match_type,
+                name=leaderboard.name,
+                leaderboard_id=stat.get('leaderboard_id'),
                 wins=stat.get('wins'),
                 losses=stat.get('losses'),
                 streak=stat.get('streak'),
@@ -72,55 +59,36 @@ class PlayerStat:
                 drops=stat.get('drops'),
                 rank=stat.get('rank'),
                 rankLevel=stat.get('ranklevel'),
-                lastMatch=stat.get('lastMatchDate')
-            )
-            )
+                lastMatch=stat.get('lastMatchDate'))
+            self.leaderboardData[index] = result
+            self.totalWins += int(result.wins)
+            self.totalLosses += int(result.losses)
 
-        for leaderboard_id in self.leaderboardData:
+        if self.totalLosses:
+            self.totalWLRatio = str(
+                round(self.totalWins / self.totalLosses, 2))
+        elif self.totalWins:
+            self.totalWLRatio = "Undefeated"
 
-            try:
-                self.totalWins += int(self.leaderboardData[leaderboard_id].wins)
-            except Exception as e:
-                logging.error(str(e))
-            try:
-                self.totalLosses += int(self.leaderboardData[leaderboard_id].losses)
-            except Exception as e:
-                logging.error(str(e))
-
-        try:
-            if (int(self.totalLosses) > 0):
-                self.totalWLRatio = str(round(
-                    int(self.totalWins)/int(self.totalLosses), 2))
-
-        except Exception as e:
-            logging.error("In cohStat creating totalWLRatio")
-            logging.error(str(e))
-            logging.exception("Exception : ")
-
-        if self.steamString:
-            self.steamNumber = str(self.steamString).replace("/steam/", "")
-            self.steamProfileAddress = (
-                f"steamcommunity.com/profiles/{str(self.steamNumber)}")
-            self.cohstatsLink = (
-                f"cohstats.com/i?d={str(self.steamNumber)}"
-            )
+    def result_for(self, match_type, faction) -> FactionResult | None:
+        "Returns the results for one type of match and one faction."
+        found = None
+        for result in self.leaderboardData.values():
+            if result.matchType is match_type and result.faction is faction:
+                found = result
+        return found
 
     def __str__(self):
-
-        output = ""
-        for value in self.leaderboardData:
-            output += str(self.leaderboardData[value])
-
-        output += f"steamNumber : {str(self.steamNumber)}\n"
-        output += f"profile_id : {str(self.profile_id)}\n"
-        output += f"alias : {str(self.alias)}\n"
-        output += f"country : {str(self.country)}\n"
-        output += f"steamString : {str(self.steamString)}\n"
-        output += f"steamProfileAddress : {str(self.steamProfileAddress)}\n"
-        output += f"cohstatsLink : {str(self.cohstatsLink)}\n"
+        output = "".join(map(str, self.leaderboardData.values()))
+        output += f"steamNumber : {self.steamNumber}\n"
+        output += f"profile_id : {self.profile_id}\n"
+        output += f"alias : {self.alias}\n"
+        output += f"country : {self.country}\n"
+        output += f"steamString : {self.steamString}\n"
+        output += f"steamProfileAddress : {self.steamProfileAddress}\n"
+        output += f"cohstatsLink : {self.cohstatsLink}\n"
         output += "Totals\n"
-        output += f"Wins : {str(self.totalWins)}\n"
-        output += f"Losses : {str(self.totalLosses)}\n"
-        output += f"W/L Ratio : {str(self.totalWLRatio)}\n"
-
+        output += f"Wins : {self.totalWins}\n"
+        output += f"Losses : {self.totalLosses}\n"
+        output += f"W/L Ratio : {self.totalWLRatio}\n"
         return output

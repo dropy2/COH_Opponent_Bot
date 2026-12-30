@@ -1,72 +1,84 @@
+"Templates for HTML and CSS output files."
+
+from string import Template
+
+# The page looks for changes itself, because it is usually opened as a local
+# file. A script is the one thing that such a page may load again: it calls
+# pageVersion() with the version of the newest page. The page only reloads
+# when that is not its own version, so it doesn't flicker. The style sheet is
+# loaded again now and then to show changes that are made to it.
+PAGE_START = """<!DOCTYPE html>
+<html>
+<head>
+<meta http-equiv="content-type" content="text-html; charset=utf-8">
+<link id="style" rel="stylesheet" type="text/css" href="$css">
+    <script>
+        var styleAddress = "$css";
+        var failures = 0;
+
+        function pageVersion(newest) {
+            failures = 0;
+            if (newest !== "$version") {
+                window.location.reload();
+            }
+        }
+
+        function checkVersion() {
+            var script = document.createElement("script");
+            script.src = "$version_file?t=" + Date.now();
+            script.onload = function() { script.remove(); };
+            script.onerror = function() {
+                script.remove();
+                failures += 1;
+                if (failures >= 5) {
+                    window.location.reload();
+                }
+            };
+            document.head.appendChild(script);
+        }
+
+        function refreshStyle() {
+            if (!styleAddress) {
+                return;
+            }
+            var current = document.getElementById("style");
+            var newest = current.cloneNode();
+            newest.href = styleAddress + "?t=" + Date.now();
+            newest.onload = function() { current.remove(); };
+            newest.onerror = function() { newest.remove(); };
+            current.after(newest);
+        }
+
+        setInterval(checkVersion, 2000);
+        setInterval(refreshStyle, 10000);
+    </script>
+</head>
+<body>
+<div class="container">
+"""
+
+PAGE_END = """</div>
+<div style="clear: both;"></div>
+</body>
+</html>
+"""
+
+
 class OverlayTemplates:
     "Templates for HTML and CSS output files."
 
-    overlayhtml = """
-<!DOCTYPE html>
-<html>
-<head>
-<link rel="stylesheet" type="text/css" href="{}">
-<meta http-equiv="content-type" content="text-html; charset=utf-8">
-    <script>
-        var previousDate;
-        var backgroundScript = setInterval(checkIfFileHasChanged, 5000);
-
-        function checkIfFileHasChanged() {{
-            date = new Date(window.location.pathname.lastModified);
-            if (previousDate != null) {{
-                if (date.getTime() !== previousDate.getTime()) {{
-                    window.location.reload();
-                }}
-            }}
-            previousDate = date;
-        }}
-    </script>
-</head>
-<body>
-<div class="container">
-<div class = "playerTeam">
-{}
+    overlayhtml = Template(PAGE_START + """<div class = "playerTeam">
+$team1
 </div>
 <div class = "opponentTeam">
-{}
+$team2
 </div>
-</div>
-<div style="clear: both;"></div>
-</body>
-</html>
-"""
+""" + PAGE_END)
 
-    statshtml = """
-<!DOCTYPE html>
-<html>
-<head>
-<link rel="stylesheet" type="text/css" href="{}">
-<meta http-equiv="content-type" content="text-html; charset=utf-8">
-    <script>
-        var previousDate;
-        var backgroundScript = setInterval(checkIfFileHasChanged, 5000);
-
-        function checkIfFileHasChanged() {{
-            date = new Date(window.location.pathname.lastModified);
-            if (previousDate != null) {{
-                if (date.getTime() !== previousDate.getTime()) {{
-                    window.location.reload();
-                }}
-            }}
-            previousDate = date;
-        }}
-    </script>
-</head>
-<body>
-<div class="container">
-<div class = "playerStats">
-{}
+    statshtml = Template(PAGE_START + """<div class = "playerStats">
+$stats
 </div>
-</div>
-<div style="clear: both;"></div>
-</body>
-</html>
-"""
+""" + PAGE_END)
 
     overlaycss = """
 

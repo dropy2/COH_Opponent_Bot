@@ -1,75 +1,59 @@
-import logging
-import datetime
+"The results of one player for one leaderboard."
+
+# What the names of the leaderboards end with, and the faction it stands for.
+SHORT_NAMES = {
+    "American": "US",
+    "Wehrmacht": "WM",
+    "British": "CW",
+    "Panzer": "PE",
+}
 
 
-class FactionResult():
+class FactionResult:
     "Contains Stat data for each COH1 game type and faction."
 
     def __init__(
-        self, faction=None, matchType=None, name=None, nameShort=None,
-        leaderboard_id=None, wins=-1, losses=-1, streak=0,
-        disputes=0, drops=0, rank=-1, rankLevel=-1, lastMatch=None
-                ):
+        self, faction=None, matchType=None, name="", leaderboard_id=None,
+        wins=0, losses=0, streak=0, disputes=0, drops=0, rank=-1,
+        rankLevel=-1, lastMatch=None
+    ):
         self.faction = faction
         self.matchType = matchType
         self.name = name
-        self.nameShort = nameShort
+        self.nameShort = None
         self.id = leaderboard_id
-        self.wins = wins
-        self.losses = losses
+        self.wins = wins or 0
+        self.losses = losses or 0
         self.streak = streak
         self.disputes = disputes
         self.drops = drops
         self.rank = rank
         self.rankLevel = rankLevel
         self.lastMatch = lastMatch
-        self.lastTime = None
-        self.winLossRatio = None
 
-        if "American" in self.name:
-            self.nameShort = "US"
+        for text, short_name in SHORT_NAMES.items():
+            if text in self.name:
+                self.nameShort = short_name
 
-        if "Wehrmacht" in self.name:
-            self.nameShort = "WM"
-
-        if "British" in self.name:
-            self.nameShort = "CW"
-
-        if "Panzer" in self.name:
-            self.nameShort = "PE"
-
-        if not self.losses:
-            self.losses = 0
-
-        if not self.wins:
-            self.wins = 0
-
-        try:
-            if int(self.losses) != 0:
-                wlr = round(int(self.wins)/int(self.losses), 2)
-                self.winLossRatio = wlr
-            else:
-                self.winLossRatio = 1
-                if int(self.wins) > 0:
-                    self.winLossRatio = "Undefeated"
-        except (ValueError,TypeError) as e:
-            logging.error("In factionResult Creating winLossRatio")
-            logging.error(str(e))
-            logging.exception("Exception : ")
+        if self.losses:
+            self.winLossRatio = round(int(self.wins) / int(self.losses), 2)
+        elif self.wins:
+            self.winLossRatio = "Undefeated"
+        else:
+            self.winLossRatio = 1
 
     def __str__(self):
-        output = "Faction : " + str(self.name) + "\n"
-        output += "Faction : " + str(self.faction) + "\n"
-        output += "matchType : " + str(self.matchType) + "\n"
-        output += "Short Name : " + str(self.nameShort) + "\n"
-        output += "Wins : " + str(self.wins) + "\n"
-        output += "Losses : " + str(self.losses) + "\n"
-        output += "Streak : " + str(self.streak) + "\n"
-        output += "Disputes : " + str(self.disputes) + "\n"
-        output += "Drops : " + str(self.drops) + "\n"
-        output += "Rank : " + str(self.rank) + "\n"
-        output += "Level : " + str(self.rankLevel) + "\n"
-        output += "Last Time : " + str(self.lastMatch) + "\n"
-        output += "winLossRatio : " + str(self.winLossRatio) + "\n"
-
+        output = f"Name : {self.name}\n"
+        output += f"Faction : {self.faction}\n"
+        output += f"matchType : {self.matchType}\n"
+        output += f"Short Name : {self.nameShort}\n"
+        output += f"Wins : {self.wins}\n"
+        output += f"Losses : {self.losses}\n"
+        output += f"Streak : {self.streak}\n"
+        output += f"Disputes : {self.disputes}\n"
+        output += f"Drops : {self.drops}\n"
+        output += f"Rank : {self.rank}\n"
+        output += f"Level : {self.rankLevel}\n"
+        output += f"Last Time : {self.lastMatch}\n"
+        output += f"winLossRatio : {self.winLossRatio}\n"
         return output
