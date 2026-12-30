@@ -1,19 +1,19 @@
-import logging
+"Starts the COH Opponent Bot."
 
-from classes.oppbot_game_data import GameData
+from classes import oppbot_pages as pages
 from classes.oppbot_gui_main_window import GUIMainWindow
+from classes.oppbot_logging import enable_logging, start_logging
+from classes.oppbot_settings import Settings
 
-# Program Entry Starts here
-# Default error logging log file location:
-for handler in logging.root.handlers[:]:
-    logging.root.removeHandler(handler)
 
-logging.basicConfig(
-    format='%(asctime)s (%(threadName)-10s) [%(levelname)s] %(message)s',
-    filename='COH_Opponent_Bot.log',
-    filemode="w",
-    level=logging.INFO)
+def main():
+    "Runs the program until its window is closed."
+    start_logging()
+    settings = Settings()
+    enable_logging(settings.data.get('logErrorsToFile'))
+    pages.clear_overlay()
+    GUIMainWindow(settings).run()
 
-GameData.clear_overlay_HTML()
 
-main = GUIMainWindow()
+if __name__ == "__main__":
+    main()

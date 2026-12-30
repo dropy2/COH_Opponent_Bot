@@ -1,68 +1,84 @@
+"Serves the overlay to a browser on this or another computer."
+
 import http.server
-import itertools
-import threading
 import logging
+import os
+import threading
+import urllib.parse
+
+# Only what the pages are made of is served. The program's folder also has
+# files that must stay private, such as data.json with the twitch OAuth key.
+SERVED_TYPES = {
+    ".html", ".css", ".js", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp",
+    ".ico", ".woff", ".woff2", ".ttf", ".otf"}
+
+
+class PageServer(http.server.ThreadingHTTPServer):
+    "Handles each request on a thread of its own."
+
+    # On Windows this would hide that another program uses the port.
+    allow_reuse_address = os.name != "nt"
+
+    def handle_error(self, request, client_address):
+        "Called when a browser closes a connection early, for example."
+        logging.debug("Problem with a request", exc_info=True)
+
 
 class OppBotHttpServer(threading.Thread):
-    """A simple HTTP server for OppBot that serves HTML content.
-    This server responds to GET requests with a welcome message and handles 
-    POST requests with a not implemented error."""
+    "A simple HTTP server that serves the overlay and stats pages."
 
     def __init__(self, host='0.0.0.0', port=8888):
-        """Initialize the server with the specified host and port."""
-        threading.Thread.__init__(self)
-        self.server_address = (host, port)
-        self.RequestHandler = QuietRequestHandler
-        self.httpd = http.server.HTTPServer(self.server_address, self.RequestHandler)
+        "Raises an OSError if the port can't be used."
+        super().__init__(name="HttpServer", daemon=True)
+        self.httpd = PageServer((host, port), PageRequestHandler)
 
     def run(self):
-        """Start the server and listen for requests."""
-        logging.info(f"Starting server on {self.server_address[0]}:{self.server_address[1]}")
-        self.httpd.serve_forever()
+        "Handles requests until the server is stopped."
+        logging.info("HTTP server started on port %s", self.httpd.server_port)
+        self.httpd.serve_forever(poll_interval=1)
 
     def stop(self):
-        """Stop the server."""
-        logging.info("Stopping server...")
+        "Stops the server."
         self.httpd.shutdown()
         self.httpd.server_close()
-        logging.info("Server stopped.")
+        logging.info("HTTP server stopped.")
 
 
-class QuietRequestHandler(http.server.SimpleHTTPRequestHandler):
-    """A custom request handler that suppresses logging for GET requests."""
-    
+class PageRequestHandler(http.server.SimpleHTTPRequestHandler):
+    "Serves the files that the pages need, and nothing else."
+
+    timeout = 30  # seconds before an idle connection is closed
+    # Otherwise these come from the registry, where programs can change them.
+    extensions_map = {
+        **http.server.SimpleHTTPRequestHandler.extensions_map,
+        ".html": "text/html; charset=utf-8",
+        ".css": "text/css",
+        ".js": "text/javascript",
+    }
+
+    def send_head(self):
+        "Called for both GET and HEAD requests."
+        if self.path == "/":
+            self.path = "/overlay.html"
+        # The file that would be opened decides, rather than the address:
+        # Windows ignores dots and spaces at the end of a name, for one.
+        path = os.path.realpath(self.translate_path(self.path))
+        name = urllib.parse.unquote(self.path).split("?")[0]
+        extension = os.path.splitext(path)[1].lower()
+        if (
+            extension not in SERVED_TYPES
+            or ":" in name  # alternate names for the content of a file
+            or not os.path.isfile(path)
+        ):
+            self.send_error(404)
+            return None
+        return super().send_head()
+
+    def end_headers(self):
+        # Browsers have to ask if a page changed instead of assuming it isn't.
+        self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
     def log_message(self, format, *args):
-        """Override to suppress logging of GET requests to console."""
-        message = format % args
-        logging.info("%s - - [%s] %s\n" %
-                         (self.address_string(),
-                          self.log_date_time_string(),
-                          message.translate(self._control_char_table)))
-    # https://en.wikipedia.org/wiki/List_of_Unicode_characters#Control_codes
-    _control_char_table = str.maketrans(
-            {c: fr'\x{c:02x}' for c in itertools.chain(range(0x20), range(0x7f,0xa0))})
-
-    # def do_GET(self):
-    #     """Handle GET requests."""
-    #     self.send_response(200)
-    #     self.send_header('Content-type', 'text/html')
-    #     self.end_headers()
-    #     self.wfile.write(b"Welcome to the OppBot HTML Server!")
-
-    def do_POST(self):
-        """Handle POST requests."""
-        self.send_response(501)  # Not Implemented
-        self.send_header('Content-type', 'text/html')
-        self.end_headers()
-        self.wfile.write(b"POST method not implemented.")
-
-if __name__ == "__main__":
-
-    # Create an instance of the OppBotHTMLServer
-    server = OppBotHttpServer()
-    logging.info("Starting OppBot HTML server...")
-    server.start()
-    waiting = input("Press Enter to stop the server...")
-    server.stop()
-    logging.info("OppBot HTML server has been stopped.")
-    logging.info("Server stopped.")
+        "Leaves the log alone: an open overlay makes a request every 2s."
+        logging.debug(format, *args)

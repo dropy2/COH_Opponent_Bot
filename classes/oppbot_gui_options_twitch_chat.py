@@ -1,42 +1,37 @@
-import os
-from posixpath import relpath
-import re
+"The twitch chat options."
+
 import tkinter
-import logging
-
 from tkinter import (
-    BOTH, DISABLED, END, INSERT, N, E, NORMAL, S, W, WORD, IntVar, Menu, StringVar, Tk, messagebox
+    DISABLED, E, N, NORMAL, S, W, IntVar, StringVar, messagebox
     )
-import tkinter.scrolledtext
 
-from classes.oppbot_settings import Settings
+from classes.oppbot_gui_widgets import create_variable_buttons
+from classes.oppbot_settings import TEXT_VARIABLES
+from classes.oppbot_validation import is_twitch_name
+
 
 class OptionsTwitchChat:
-    "Graphical User Interface Options Window for the COH Opponent Bot."
+    "Twitch chat options of the COH Opponent Bot."
 
-    def __init__(self,main_window, parent_frame):
-        "Twitch Chat Options"
-
+    def __init__(self, main_window, options_window):
         self.main_window = main_window
-        self.parent_frame = parent_frame
-        self.settings = Settings()
+        self.settings = main_window.settings
+        self.save_later = options_window.save_later
+        # If a field is being edited, for which other buttons are disabled.
+        self.editing = False
 
         self.frame = tkinter.LabelFrame(
-        self.parent_frame,
-        text="Twitch Chat Options",
-        padx=5,
-        pady=5)
+            options_window.options_menu,
+            text="Twitch Chat Options",
+            padx=5,
+            pady=5)
 
         self.frame.grid(sticky=N+S+W+E)
         self.frame.grid_rowconfigure(0, weight=1)
-        self.frame.grid_columnconfigure(0, weight=1)        
+        self.frame.grid_columnconfigure(0, weight=1)
 
         v = int(bool(self.settings.data.get('showOwn')))
         self.intvar_show_own = IntVar(value=v)
-        v = int(bool(self.settings.data.get('writeIWonLostInChat')))
-        self.intvar_write_won_lost = IntVar(value=v)
-        v = int(bool(self.settings.data.get('automaticSetBettingOdds')))
-        self.intvar_setodds = IntVar(value=v)
         v = int(bool(self.settings.data.get('writePlaceYourBetsInChat')))
         self.intvar_place_bets = IntVar(value=v)
         v = int(bool(self.settings.data.get('enable_twitch_bot')))
@@ -64,14 +59,14 @@ class OptionsTwitchChat:
         self.frame_twitch_channel.grid_rowconfigure(0, weight=1)
         self.frame_twitch_channel.grid_columnconfigure(0, weight=1)
 
-        # twitch channel label 
+        # twitch channel label
         tkinter.Label(
             self.frame_twitch_channel,
             text="Connect To Channel"
             ).grid(row=0, column=0, sticky=W)
-        
+
         # twitch entry
-        
+
         self.entry_twitch_channel = tkinter.Entry(self.frame_twitch_channel, width=100)
         self.entry_twitch_channel.grid(row=0, column=1)
 
@@ -87,7 +82,7 @@ class OptionsTwitchChat:
         self.button_twitch_channel = tkinter.Button(
             self.frame_twitch_channel, text="edit", command=self.edit_twitch_name)
         self.button_twitch_channel.config(width=10)
-        self.button_twitch_channel.grid(row=0, column=2) 
+        self.button_twitch_channel.grid(row=0, column=2)
 
         # show own stats check
 
@@ -120,42 +115,11 @@ class OptionsTwitchChat:
             )
         self.frame_overlay_text.grid(sticky=N+W+E)
 
-        self.string_format_labels = []
-        self.my_label_frames = []
-        # create all custom variables from dictionary keys
-        column_number = 0
-        row_number = 0
-
-        sfd = self.settings.stringFormattingDictionary
-        for key, value in sfd.items():
-
-            my_label_frame = tkinter.LabelFrame(
-                self.frame_overlay_text,
-                padx=0,
-                pady=0,
-                background="gray62")
-            self.frame.columnconfigure(
-                column_number)
-            self.my_label_frames.append(my_label_frame)
-            my_label = tkinter.Button(
-                my_label_frame,
-                text=str(key),
-                width=14,
-                background="gray62")
-            my_label.bind(
-                '<Button-1>',
-                func=self.insert_text_at_cursor)
-            my_label.grid()
-
-            my_label_frame.grid(
-                row=row_number,
-                column=column_number,
-                sticky=N + W + E)
-            column_number += 1
-            if column_number > 6:
-                row_number += 1
-                column_number = 0
-            self.string_format_labels.append(my_label)
+        create_variable_buttons(
+            self.frame,
+            self.frame_overlay_text,
+            [(name, "gray62") for name in TEXT_VARIABLES],
+            columns=7)
 
         # Entry
 
@@ -167,13 +131,12 @@ class OptionsTwitchChat:
         self.entry_chat_custom = tkinter.Entry(
             self.frame,
             width=120,
-            textvariable=self.stringvar_twitch_chat_pf,
-            validate="all",
-            validatecommand=self.save_custom_chat_preformat)
-        
-        if self.settings.data.get('chat_custom_pf'):
-            self.stringvar_twitch_chat_pf.set(
-                self.settings.data.get('chat_custom_pf'))
+            textvariable=self.stringvar_twitch_chat_pf)
+
+        self.stringvar_twitch_chat_pf.set(
+            self.settings.data.get('chat_custom_pf') or "")
+        self.stringvar_twitch_chat_pf.trace_add(
+            "write", self.save_custom_chat_preformat)
 
         self.entry_chat_custom.grid(sticky=W)
 
@@ -194,20 +157,20 @@ class OptionsTwitchChat:
             self.frame_optional_bot_credentials,
             text="Bot Account Name")
         self.label_botacc.grid(sticky=W, row=0, column=0)
-        
+
         self.entry_bot_account_name = tkinter.Entry(
             self.frame_optional_bot_credentials,
             width=100)
-        
+
         self.entry_bot_account_name.grid(sticky=E, row=0, column=1)
 
         if (self.settings.data.get('botUserName')):
             self.entry_bot_account_name.insert(
                 0,
                 str(self.settings.data.get('botUserName')))
-            
+
         self.entry_bot_account_name.config(state="disabled")
-            
+
         # button
         self.button_bot_account_name = tkinter.Button(
             self.frame_optional_bot_credentials,
@@ -229,7 +192,7 @@ class OptionsTwitchChat:
         self.entry_bot_oAuthKey = tkinter.Entry(
             self.frame_optional_bot_credentials,
             width=100)
-        
+
         self.entry_bot_oAuthKey.grid(sticky=E, row=1, column=1)
 
         if (self.settings.data.get('botOAuthKey')):
@@ -249,153 +212,76 @@ class OptionsTwitchChat:
         self.button_bot_OAuthKey.config(width=10)
         self.button_bot_OAuthKey.grid(sticky=E, row=1, column=2)
 
-    def insert_text_at_cursor(self, e : tkinter.Event = None):
-        button_text = e.widget.cget('text')
-        cursor_active_widget = self.parent_frame.focus_get()
-        if (isinstance(cursor_active_widget, tkinter.Entry)
-            or isinstance(cursor_active_widget, tkinter.Text)):
-            cursor_active_widget.insert(INSERT, button_text)
-
-    def save_custom_chat_preformat(self):
-        "saves custom chat preformat."
-        if self.stringvar_twitch_chat_pf:
-            cco = self.stringvar_twitch_chat_pf.get()
-            self.settings.data['chat_custom_pf'] = cco
-        self.settings.save()
-        if self.main_window.coh_memory_monitor:
-            self.main_window.coh_memory_monitor.settings = self.settings
-
-        return True  # must return true to a validate entry method
+    def save_custom_chat_preformat(self, *_):
+        "Called for every change to the chat format."
+        self.settings.data['chat_custom_pf'] = (
+            self.stringvar_twitch_chat_pf.get())
+        self.save_later()
 
     def save_toggles(self):
         "saves all toggles."
-
-        self.settings.data['showOwn'] = bool(self.intvar_show_own.get())
-
-        self.settings.data['automaticSetBettingOdds'] = (
-            bool(self.intvar_setodds.get()))
-
-        # deprecated, will be removed in a future update
-        self.settings.data['writeIWonLostInChat'] = (
-            bool(self.intvar_write_won_lost.get()))
-        
-        # readded to options because I use it.
-        self.settings.data['writePlaceYourBetsInChat'] = (
-            bool(self.intvar_place_bets.get()))
-
-        self.settings.data['enable_twitch_bot'] = (
-            bool(self.intvar_enable_twitch_bot.get()))
-
+        self.settings.data.update({
+            'showOwn': bool(self.intvar_show_own.get()),
+            'writePlaceYourBetsInChat': bool(self.intvar_place_bets.get()),
+            'enable_twitch_bot': bool(self.intvar_enable_twitch_bot.get()),
+        })
         self.settings.save()
-        if self.main_window.coh_memory_monitor:
-            self.main_window.coh_memory_monitor.settings = self.settings
-
 
     def toggle_enable_twitch(self):
-        """enables or disables toggle"""
-        checkState = bool(self.intvar_enable_twitch_bot.get())
-        if checkState:
-            self.main_window.button_connect.config(state=NORMAL)
-        else:
-            self.main_window.button_connect.config(state=DISABLED)
-
+        "Enables or disables connecting to twitch."
         self.save_toggles()
+        self.main_window.update_connect_button()
 
+    def _edit(self, entry, button, setting, is_valid, title, explanation):
+        "Starts editing a field, or saves it if it was being edited."
+        if entry.cget('state') == DISABLED:
+            self.editing = True
+            self.main_window.disable_everything()
+            entry.config(state=NORMAL)
+            button.config(state=NORMAL)
+            return
+
+        value = entry.get().strip()
+        if value and not is_valid(value):
+            messagebox.showerror(title, explanation)
+            return
+        entry.config(state=DISABLED)
+        self.settings.data[setting] = value
+        self.settings.save()
+        # Several fields can be edited at the same time.
+        self.editing = NORMAL in (
+            self.entry_twitch_channel.cget('state'),
+            self.entry_bot_account_name.cget('state'),
+            self.entry_bot_oAuthKey.cget('state'))
+        self.main_window.enable_buttons()
 
     def edit_twitch_name(self):
         "edit twitch name."
-        theState = self.entry_twitch_channel.cget('state')
-        if(theState == DISABLED):
-            self.main_window.disable_everything()
-            self.entry_twitch_channel.config(state=NORMAL)
-            self.button_twitch_channel.config(state=NORMAL)
-
-        if(theState == NORMAL):
-            if(self.special_match(self.entry_twitch_channel.get())):
-                self.entry_twitch_channel.config(state=DISABLED)
-                self.main_window.enable_buttons()
-                self.settings.data['channel'] = self.entry_twitch_channel.get()
-                self.settings.save()
-                if self.main_window.coh_memory_monitor:
-                    self.main_window.coh_memory_monitor.settings = self.settings
-
-            else:
-                messagebox.showerror(
-                    "Invalid Twitch channel",
-                    "That doesn't look like a valid channel name\n"
-                    "Twitch user names should be 4-24 characters long\n"
-                    "and only contain letters numbers and underscores.")
+        self._edit(
+            self.entry_twitch_channel, self.button_twitch_channel,
+            'channel', is_twitch_name,
+            "Invalid Twitch channel",
+            "That doesn't look like a valid channel name\n"
+            "Twitch user names should be 4-24 characters long\n"
+            "and only contain letters numbers and underscores.")
 
     def edit_bot_name(self):
         "edit bot name."
-        the_state = self.entry_bot_account_name.cget('state')
-        if(the_state == "disabled"):
-            self.main_window.disable_everything()
-            self.button_bot_account_name.config(state=NORMAL)
-            self.entry_bot_account_name.config(state=NORMAL)
-
-        if(the_state == "normal"):
-            if(self.special_match(self.entry_bot_account_name.get())):
-                self.entry_bot_account_name.config(state="disabled")
-                self.main_window.enable_buttons()
-                botacc = self.entry_bot_account_name.get()
-                self.settings.data['botUserName'] = botacc
-                self.settings.save()
-                if self.main_window.coh_memory_monitor:
-                    self.main_window.coh_memory_monitor.settings = self.settings
-
-            else:
-                messagebox.showerror(
-                    "Invalid Twitch channel",
-                    "That doesn't look like a valid Twitch user name\n"
-                    "Twitch user names should be 4-24 characters long\n"
-                    "and only contain letters numbers and underscores.")
+        self._edit(
+            self.entry_bot_account_name, self.button_bot_account_name,
+            'botUserName', is_twitch_name,
+            "Invalid Twitch channel",
+            "That doesn't look like a valid Twitch user name\n"
+            "Twitch user names should be 4-24 characters long\n"
+            "and only contain letters numbers and underscores.")
 
     def edit_oauth_key(self):
         "edit oauth key."
-        the_state = self.entry_bot_oAuthKey.cget('state')
-        if(the_state == "disabled"):
-            self.main_window.disable_everything()
-            self.button_bot_OAuthKey.config(state=NORMAL)
-            self.entry_bot_oAuthKey.config(state=NORMAL)
-
-        if(the_state == "normal"):
-            if self.check_oauth_key(self.entry_bot_oAuthKey.get()):
-                self.entry_bot_oAuthKey.config(state="disabled")
-                self.main_window.enable_buttons()
-                oAuth = self.entry_bot_oAuthKey.get()
-                self.settings.data['botOAuthKey'] = oAuth
-                self.settings.save()
-                if self.main_window.coh_memory_monitor:
-                    self.main_window.coh_memory_monitor.settings = self.settings
-
-            else:
-                messagebox.showerror(
-                    "Invaid OAuth Key",
-                    "Please enter your bots OAuth Key\n"
-                    "It Should be an 36 characters long and "
-                    "start with oauth:\n"
-                    "You can find it here https://twitchapps.com/tmi/")
-                
-    def check_oauth_key(self, oauthkey):
-        "check oauth key."
-        try:
-            if (oauthkey[:6] == "oauth:") or (oauthkey == ""):
-                return True
-            return False
-        except Exception as e:
-            logging.error(str(e))
-            logging.exception("Exception : ")
-            return False
-
-    def special_match(
-            self,
-            strg,
-            search=re.compile(r'^[a-zA-Z0-9][\w]{3,24}$').search
-            ):
-        """special match for twitch usernames."""
-        if strg == "":
-            return True  # empty returns True
-        return bool(search(strg))
-        # Allowed twitch username returns True,
-        # if None, it returns False
+        self._edit(
+            self.entry_bot_oAuthKey, self.button_bot_OAuthKey,
+            'botOAuthKey', lambda key: key.startswith("oauth:"),
+            "Invalid OAuth Key",
+            "Please enter your bots OAuth Key\n"
+            "It should be 36 characters long and "
+            "start with oauth:\n"
+            "You can find it here https://twitchapps.com/tmi/")

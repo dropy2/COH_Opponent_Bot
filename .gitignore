@@ -18,9 +18,12 @@ data/
 
 overlay.html
 stats.html
+overlay_version.js
+stats_version.js
 data.json
 
 COH_Opponent_Bot.log
+COH_Opponent_Bot.log.1
 TODO.txt
 test.py
 test2.py

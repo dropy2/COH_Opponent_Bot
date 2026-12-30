@@ -10,7 +10,7 @@ REM if the -c option is removed and --windowed is used instead the console windo
 py -m PyInstaller --clean --onefile --windowed -c --icon=icons/coh.ico coh_opponent_bot.py
 IF EXIST dist\coh_opponent_bot.zip DEL /F dist\coh_opponent_bot.zip
 winrar a -ep -afzip dist\coh_opponent_bot dist\coh_opponent_bot.exe
-winrar a -ep -afzip dist\coh_opponent_bot overlay.html 
+winrar a -ep -afzip dist\coh_opponent_bot overlay.html overlay_version.js
 winrar a -r -afzip dist\coh_opponent_bot overlay_images\*.png styles\overlay_style.css styles\overlay_style_custom.css styles\overlay_display_style.css
 del dist\coh_opponent_bot.exe
 pause 

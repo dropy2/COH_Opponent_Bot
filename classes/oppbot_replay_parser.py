@@ -1,21 +1,42 @@
+"Reads the header of Company of Heroes 1 replays."
+
+import datetime
 import logging
 import re
-import datetime
 
-from classes.oppbot_settings import Settings
-from functools import partial
-from classes.oppbot_ucs import UCS
+# The header sits at the start of the file and is a few kilobytes long, so
+# there is no need to load the whole recording.
+HEADER_SIZE = 64 * 1024
+
+FIRST_CHUNKY_ADDRESS = 76
+SECOND_CHUNKY_ADDRESS = FIRST_CHUNKY_ADDRESS + 96
+
+VICTORY_POINT_GAME = 0x603872a3
+
+# 12hr: MM/DD/YYYY hh:mm XM, numbers are not 0-padded
+US_DATE = re.compile(
+    r"(\d{1,2}).(\d{1,2}).(\d{4})\s(\d{1,2}).(\d{1,2}).*?([AaPp])\.?[Mm]")
+# 24hr: DD-MM-YYYY HH:mm
+EURO_DATE = re.compile(r"(\d\d).(\d\d).(\d{4})\s(\d\d).(\d\d)")
+# YYYY/MM/DD HH:MM, with an optional morning or afternoon word
+ASIAN_DATE = re.compile(
+    r"(\d{4}).(\d\d).(\d\d)\s(?:([^\u0000-\u007F]+)\s?)?(\d?\d).(\d\d)")
+# Korean, Chinese and Japanese words for PM and AM
+ASIAN_PM = ("오후", "下午", "午後")
+ASIAN_AM = ("오전", "上午", "午前")
+
+# Korean automatch games contain this text instead of "automatch".
+KOREAN_AUTOMATCH = "\uc0de\u0bad\u0101\u4204\u4cc5\u0103\u1000"
+
+
+class ReplayError(Exception):
+    "The data is not a complete replay header."
 
 
 class ReplayParser:
     "Parses a Company of Heroes 1 replay header."
 
-    def __init__(self, filePath=None, settings=None) -> None:
-
-        self.settings = settings
-        if not settings:
-            self.settings = Settings()
-
+    def __init__(self, filePath=None) -> None:
         self.filePath = filePath
 
         self.fileVersion = None
@@ -23,6 +44,7 @@ class ReplayParser:
         self.randomStart = None
         self.highResources = None
         self.VPCount = None
+        self.VPGame = None
         self.matchType = None
         self.localDateString = None
         self.localDate = None
@@ -31,499 +53,238 @@ class ReplayParser:
         self.gameVersion = None
         self.modName = None
         self.mapName = None
-        self.mapNameFull = None
         self.mapDescription = None
-        self.mapDescriptionFull = None
         self.mapFileName = None
         self.mapWidth = None
         self.mapHeight = None
         self.playerList = []
 
-        self.success = None
-
-        self.data = None
+        self.success = False
+        self.data = b""
         self.dataIndex = 0
 
         if filePath:
-            self.load(self.filePath)
+            self.load(filePath)
 
-    def read_unsigned_long_4_bytes(self) -> int:
-        "Reads 4 bytes as an unsigned long int."
+    def load(self, filePath) -> bool:
+        "Reads and processes a replay file."
+        with open(filePath, "rb") as replay:
+            self.data = replay.read(HEADER_SIZE)
+        return self.process_data()
 
-        try:
-            if self.data:
-                fourBytes = bytearray(
-                    self.data[self.dataIndex:self.dataIndex+4])
-                self.dataIndex += 4
-                theInt = int.from_bytes(
-                    fourBytes,
-                    byteorder='little',
-                    signed=False)
-                return theInt
-        except Exception as e:
-            logging.error(str(e))
-            logging.error("Failed to read 4 bytes")
-            logging.exception("Stack Trace: ")
-            self.success = False
+    # Reading values
 
-    def read_4_bytes_as_unsigned_int(self) -> int:
+    def read_bytes(self, count) -> bytes:
+        "Reads a number of bytes and moves past them."
+        end = self.dataIndex + count
+        if end > len(self.data):
+            raise ReplayError(f"Data ends before byte {end}")
+        output = bytes(self.data[self.dataIndex:end])
+        self.dataIndex = end
+        return output
+
+    def read_unsigned_int(self) -> int:
         "Reads 4 bytes as an unsigned int."
+        return int.from_bytes(self.read_bytes(4), byteorder="little")
 
+    def skip_ints(self, count):
+        "Moves past a number of 4 byte values."
+        self.read_bytes(4 * count)
+
+    def read_2_byte_string(self, length) -> str:
+        "Reads a utf-16 little endian string of a number of characters."
+        return self.read_bytes(length * 2).decode("utf-16le")
+
+    def read_ASCII_string(self, length) -> str:
+        "Reads an ASCII string, or a 2 byte string if it is not ASCII."
+        start = self.dataIndex
         try:
-            if self.data:
-                fourBytes = bytearray(
-                    self.data[self.dataIndex:self.dataIndex+4])
-                self.dataIndex += 4
-                theInt = int.from_bytes(
-                    fourBytes,
-                    byteorder='little',
-                    signed=False)
-                return theInt
-        except Exception as e:
-            return None
+            return self.read_bytes(length).decode("ascii")
+        except UnicodeDecodeError:
+            self.dataIndex = start
+            return self.read_2_byte_string(length)
 
-    def read_byte_as_unsigned_int(self) -> int:
-        "Reads 1 byte as an unsigned int."
-
-        try:
-            if self.data:
-                byte = bytearray(
-                    self.data[self.dataIndex:self.dataIndex+1])
-                self.dataIndex += 1
-                theInt = int.from_bytes(
-                    byte,
-                    byteorder='little',
-                    signed=False)
-                return theInt
-        except Exception as e:
-            logging.error(str(e))
-            logging.error("Failed to read 4 bytes")
-            logging.exception("Stack Trace: ")
-            self.success = False            
-
-    def read_bytes(self, numberOfBytes):
-        "reads a number of bytes from the data array"
-
-        try:
-            if self.data:
-                output = bytearray(
-                    self.data[self.dataIndex:self.dataIndex+numberOfBytes])
-                self.dataIndex += numberOfBytes
-                return output
-        except Exception as e:
-            logging.error(str(e))
-            logging.error("Failed to Read bytes")
-            logging.exception("Stack Trace: ")
-            self.success = False
-
-    def read_length_string(self):
-        "Reads an indexed String."
-
-        try:
-            if self.data:
-                stringLength = self.read_unsigned_long_4_bytes()
-                theString = self.read_2_byte_string(stringLength=stringLength)
-                return theString
-        except Exception as e:
-            logging.error(str(e))
-            logging.error("Failed to read a string of specified length")
-            logging.exception("Stack Trace: ")
-            self.success = False
-
-    def read_2_byte_string(self, stringLength=0) -> str:
-        "Reads a 2byte encoded little-endian string of specified length."
-
-        try:
-            if self.data:
-                theBytes = bytearray(
-                    self.data[self.dataIndex:self.dataIndex+(stringLength*2)])
-                self.dataIndex += stringLength*2
-                theString = theBytes.decode('utf-16le')
-                return theString
-        except Exception as e:
-            logging.error(str(e))
-            logging.error("Failed to read a string of specified length")
-            logging.exception("Stack Trace: ")
-            self.success = False
+    def read_length_string(self) -> str:
+        "Reads a 2 byte string that starts with its length."
+        return self.read_2_byte_string(self.read_unsigned_int())
 
     def read_length_ASCII_string(self) -> str:
-        "Reads ASCII string, the length defined by the first four bytes."
-
-        try:
-            if self.data:
-                stringLength = self.read_unsigned_long_4_bytes()
-                theString = self.read_ASCII_string(stringLength=stringLength)
-                return theString
-        except Exception as e:
-            logging.error(str(e))
-            logging.error("Failed to read a string of specified length")
-            logging.exception("Stack Trace: ")
-            self.success = False
-
-    def read_ASCII_string(self, stringLength=0) -> str:
-        "Reads an ASCII string of specfied length."
-        try:
-            if self.data:
-                theBytes = bytearray(
-                    self.data[self.dataIndex:self.dataIndex+stringLength])
-                theString = theBytes.decode('ascii')
-                self.dataIndex += stringLength
-                return theString
-        except UnicodeDecodeError:
-            # if unable to get an ASCII string try for a ucs2 string.
-            theString = self.read_2_byte_string(stringLength=stringLength)
-            return theString
-
+        "Reads an ASCII string that starts with its length."
+        return self.read_ASCII_string(self.read_unsigned_int())
 
     def read_null_terminated_2_byte_string(self) -> str:
-        "Reads a Utf-16 little endian character string."
+        "Reads 2 byte characters up to the first null."
+        characters = bytearray()
+        while (character := self.read_bytes(2)) != b"\x00\x00":
+            characters += character
+        return characters.decode("utf-16le")
 
-        try:
-            if self.data:
-                characters = ""
-                for character in iter(
-                        partial(self.read_bytes, 2),
-                        bytearray(b"\x00\x00")
-                ):
-                    characters += bytearray(character).decode('utf-16le')
-                return characters
-        except Exception as e:
-            logging.error(str(e))
-            logging.error("Failed to read a string of specified length")
-            logging.exception("Stack Trace: ")
-            self.success = False
+    def seek(self, address):
+        """Moves to an address. Data read from memory is cut off at a fixed
+        size, so a chunk may well end past the last byte that is held."""
+        self.dataIndex = min(address, len(self.data))
 
-    def read_null_terminated_ASCII_string(self) -> str:
-        "Reads a byte array until the first NULL and converts to a string."
-
-        try:
-            if self.data:
-                characters = ""
-                for character in iter(
-                    partial(self.read_bytes, 1),
-                    bytearray(b"\x00")
-                ):
-                    characters += bytearray(character).decode('ascii')
-                return characters
-        except Exception as e:
-            logging.error(str(e))
-            logging.error("Failed to read a string of specified length")
-            logging.exception("Stack Trace: ")
-            self.success = False
-
-    def seek(self, numberOfBytes, relative=0):
-        "Moves the file index a number of bytes forward or backward"
-
-        try:
-            numberOfBytes = int(numberOfBytes)
-            relative = int(relative)
-            if relative == 0:
-                assert (0 <= numberOfBytes <= len(self.data))
-                self.dataIndex = numberOfBytes
-            if relative == 1:
-                assert (
-                    0 <= (numberOfBytes+self.dataIndex) <= len(self.data))
-                self.dataIndex += numberOfBytes
-            if relative == 2:
-                assert (
-                    0 <= (len(self.data) - numberOfBytes) <= len(self.data))
-                self.dataIndex = len(self.data) - numberOfBytes
-        except Exception as e:
-            logging.error(str(e))
-            logging.error("Failed move file Index")
-            logging.exception("Stack Trace: ")
-
-    def load(self, filePath=""):
-        with open(filePath, "rb") as fileHandle:
-            self.data = fileHandle.read()
-        self.process_data()
+    # Processing
 
     def process_data(self) -> bool:
-        "Processes replay byte data."
-
-        # Set return flag
-        self.success = True
-
-        # Process the file Header
-        self.fileVersion = self.read_unsigned_long_4_bytes()  # int (8)
-
-        self.read_ASCII_string(stringLength=8)  # COH__REC
-
-        self.localDateString = self.read_null_terminated_2_byte_string()
-
-        # Parse localDateString as a datetime object
-        self.localDate = self.decode_date(self.localDateString)
-
-        self.seek(76, 0)
-
-        firstRelicChunkyAddress = self.dataIndex
-        
-        self.read_ASCII_string(stringLength=12)  # relicChunky
-
-        self.read_unsigned_long_4_bytes()  # unknown
-
-        self.chunkyVersion = self.read_unsigned_long_4_bytes()  # 3
-
-        self.read_unsigned_long_4_bytes()  # unknown
-
-        self.chunkyHeaderLength = self.read_unsigned_long_4_bytes()
-
-        self.seek(-28, 1)  # sets file pointer back to start of relic chunky
-        self.seek(self.chunkyHeaderLength, 1)  # seeks to begining of FOLDPOST
-
-        self.seek(firstRelicChunkyAddress, 0)
-        self.seek(96, 1)
-        # move pointer to the position of the second relic chunky
-
-        secondRelicChunkyAddress = self.dataIndex
-
-        self.read_ASCII_string(stringLength=12)  # relicChunky
-
-        self.read_unsigned_long_4_bytes()  # unknown
-        self.read_unsigned_long_4_bytes()  # chunkyVersion 3
-        self.read_unsigned_long_4_bytes()  # unknown
-        chunkLength = self.read_unsigned_long_4_bytes()
-
-        self.seek(secondRelicChunkyAddress, 0)
-        self.seek(chunkLength, 1)  # seek to position of first viable chunk
-
-        self.parse_chunk(0)
-        self.parse_chunk(0)
-
+        "Processes the replay data, and returns if that succeeded."
+        self.dataIndex = 0
+        self.playerList = []
+        try:
+            self._process_header()
+            self.success = bool(self.playerList)
+        except (ReplayError, UnicodeDecodeError, RecursionError) as e:
+            logging.info("Replay data could not be parsed: %s", e)
+            self.success = False
         return self.success
 
-    def resolve_mapNameFull_And_mapDescription_From_UCS(self):
-        # mapNameFull and mapDescriptionFull will be None
-        # until resolved this takes time because file reading
-        # so moved to separate function call
-        # get mapNameFull and mapDescriptionFull from ucs file
-        ucs = UCS(settings=self.settings)
-        self.mapNameFull = ucs.compare_UCS(self.mapName)
-        self.mapDescriptionFull = ucs.compare_UCS(self.mapDescription)
+    def _process_header(self):
+        self.fileVersion = self.read_unsigned_int()  # 8
+        self.read_bytes(8)  # COH__REC
+        self.localDateString = self.read_null_terminated_2_byte_string()
+        self.localDate = self.decode_date(self.localDateString)
 
-    def parse_chunk(self, level):
+        self.seek(FIRST_CHUNKY_ADDRESS)
+        self.read_bytes(12)  # Relic Chunky
+        self.skip_ints(1)  # unknown
+        self.chunkyVersion = self.read_unsigned_int()  # 3
 
-        chunkType = self.read_ASCII_string(stringLength=8)
-        # Reads FOLDFOLD, FOLDDATA, DATASDSC, DATAINFO etc
+        self.seek(SECOND_CHUNKY_ADDRESS)
+        self.read_bytes(12)  # Relic Chunky
+        self.skip_ints(3)  # unknown, version, unknown
+        header_length = self.read_unsigned_int()
+        self.seek(SECOND_CHUNKY_ADDRESS + header_length)
 
-        chunkVersion = self.read_unsigned_long_4_bytes()
+        self._parse_chunk()
+        # A second chunk may follow. All the names are in the first one, so
+        # it does not matter if this one is missing or cut off.
+        try:
+            self._parse_chunk()
+        except (ReplayError, UnicodeDecodeError):
+            if not self.playerList:
+                raise
 
-        chunkLength = self.read_unsigned_long_4_bytes()
+    def _parse_chunk(self):
+        chunk_type = self.read_ASCII_string(8)
+        # FOLDFOLD, FOLDDATA, DATASDSC, DATAINFO etc
+        version = self.read_unsigned_int()
+        length = self.read_unsigned_int()
+        name_length = self.read_unsigned_int()
+        self.read_bytes(8)
+        self.read_bytes(name_length)
+        end = self.dataIndex + length
 
-        chunkNameLength = self.read_unsigned_long_4_bytes()
+        if chunk_type.startswith("FOLD"):
+            while self.dataIndex < min(end, len(self.data)):
+                self._parse_chunk()
+        elif chunk_type == "DATASDSC" and version == 2004:
+            self._parse_map()
+        elif chunk_type == "DATABASE" and version == 11:
+            self._parse_game_options()
+        elif chunk_type == "DATAINFO" and version == 6:
+            self._parse_player()
 
-        self.seek(8, 1)
+        self.seek(end)
 
-        if chunkNameLength > 0:
-            self.read_ASCII_string(stringLength=chunkNameLength)  # chunkName
+    def _parse_map(self):
+        self.skip_ints(1)
+        self.unknownDate = self.read_length_string()
+        self.skip_ints(3)
+        self.modName = self.read_length_ASCII_string()
+        self.mapFileName = self.read_length_ASCII_string()
+        self.skip_ints(5)
+        self.mapName = self.read_length_string()
+        # not 0 when the data is replicated
+        self.read_2_byte_string(self.read_unsigned_int())
+        self.mapDescription = self.read_length_string()
+        self.skip_ints(1)
+        self.mapWidth = self.read_unsigned_int()
+        self.mapHeight = self.read_unsigned_int()
 
-        chunkStart = self.dataIndex
+    def _parse_game_options(self):
+        self.read_bytes(16)
+        self.randomStart = self.read_unsigned_int() != 0
+        self.skip_ints(1)  # COLS
+        self.highResources = self.read_unsigned_int() == 1
+        self.skip_ints(1)  # TSSR
+        victory_points = self.read_unsigned_int()
+        if victory_points <= 16:
+            self.VPCount = 250 * (1 << victory_points)
+        # The rest differs between versions of the game: not every Korean
+        # replay has a match type, for example.
+        try:
+            self._parse_match_type()
+        except (ReplayError, UnicodeDecodeError) as e:
+            logging.info("Replay has no readable match type: %s", e)
 
-        # Here we start a recusive loop
-        if chunkType:
-            if (chunkType.startswith("FOLD")):
-
-                while (self.dataIndex < (chunkStart + chunkLength)):
-                    self.parse_chunk(level=level+1)
-
-        if (chunkType == "DATASDSC") and (int(chunkVersion) == 2004):
-
-            self.read_unsigned_long_4_bytes()  # unknown
-            self.unknownDate = self.read_length_string()
-            self.read_unsigned_long_4_bytes()  # unknown
-            self.read_unsigned_long_4_bytes()  # unknown
-            self.read_unsigned_long_4_bytes()  # unknown
-            self.modName = self.read_length_ASCII_string()
-            self.mapFileName = self.read_length_ASCII_string()
-            self.read_unsigned_long_4_bytes()  # unknown
-            self.read_unsigned_long_4_bytes()  # unknown
-            self.read_unsigned_long_4_bytes()  # unknown
-            self.read_unsigned_long_4_bytes()  # unknown
-            self.read_unsigned_long_4_bytes()  # unknown
-            self.mapName = self.read_length_string()
-
-            value = self.read_unsigned_long_4_bytes()
-            if value != 0:  # test to see if data is replicated or not
-                self.read_2_byte_string(value)  # unknown
-            self.mapDescription = self.read_length_string()
-            self.read_unsigned_long_4_bytes()  # unknown
-            self.mapWidth = self.read_unsigned_long_4_bytes()
-            self.mapHeight = self.read_unsigned_long_4_bytes()
-            self.read_unsigned_long_4_bytes()  # unknown
-            self.read_unsigned_long_4_bytes()  # unknown
-            self.read_unsigned_long_4_bytes()  # unknown
-
-        if (chunkType == "DATABASE") and (int(chunkVersion == 11)):
-
-            self.seek(16, 1)
-
-            self.randomStart = True
-            self.randomStart = not (self.read_unsigned_long_4_bytes() == 0)
-            #  0 is fixed 1 is random
-
-            self.read_unsigned_long_4_bytes()  # COLS
-
-            self.highResources = (self.read_unsigned_long_4_bytes() == 1)
-
-            self.read_unsigned_long_4_bytes()  # TSSR
-
-            self.VPCount = 250 * (1 << (int)(
-                self.read_unsigned_long_4_bytes()))
-
-            self.seek(5, 1)
-
-            self.replayName = self.read_length_string()
-
-            self.seek(8, 1)
-
-            self.VPGame = (self.read_unsigned_long_4_bytes() == 0x603872a3)
-
-            self.seek(23, 1)
-
-            self.read_length_ASCII_string() # gameminorversion
-
-            self.seek(4, 1)
-
-            self.read_length_ASCII_string() # gamemajorversion
-
-            self.seek(8, 1)
-            # matchname
-            if (self.read_unsigned_long_4_bytes() == 2):
-                self.read_length_ASCII_string() # gameversion
-                self.gameVersion = self.read_length_ASCII_string()
+    def _parse_match_type(self):
+        self.read_bytes(5)
+        self.replayName = self.read_length_string()
+        self.read_bytes(8)
+        self.VPGame = self.read_unsigned_int() == VICTORY_POINT_GAME
+        self.read_bytes(23)
+        self.read_length_ASCII_string()  # game minor version
+        self.read_bytes(4)
+        self.read_length_ASCII_string()  # game major version
+        self.read_bytes(8)
+        if self.read_unsigned_int() == 2:
             self.read_length_ASCII_string()
-            # cant find in korean replay
-            self.matchType = self.read_length_ASCII_string()
-            # korean 2v2 contains a long 'nonsense' string.
-            if "\uc0de\u0bad\u0101\u4204\u4cc5\u0103\u1000" in self.matchType:
-                self.matchType = "automatch"
+            self.gameVersion = self.read_length_ASCII_string()
+        self.read_length_ASCII_string()  # match name
+        self.matchType = self.read_length_ASCII_string()
+        if KOREAN_AUTOMATCH in self.matchType:
+            self.matchType = "automatch"
 
-        if (chunkType == "DATAINFO") and (chunkVersion == 6):
+    def _parse_player(self):
+        name = self.read_length_string()
+        # 0, 1, 2, 5 - human, AI, remote human, empty slot
+        player_type = self.read_bytes(4)[0]
+        team = self.read_bytes(4)[0]  # 0, 1
+        # axis, allies, axis_panzer_elite, allies_commonwealth
+        faction = self.read_length_ASCII_string()
+        self.playerList.append({
+            'name': name,
+            'faction': faction,
+            'team': team,
+            'player_type': player_type})
 
-            userName = self.read_length_string() # player name
-            player_type = self.read_byte_as_unsigned_int() # 0, 1, 2, 5 - human, AI, remote human, empty slot
-            self.read_byte_as_unsigned_int()
-            self.read_byte_as_unsigned_int()
-            self.read_byte_as_unsigned_int()
-            team = self.read_byte_as_unsigned_int() # 0 , 1
-            self.read_byte_as_unsigned_int()
-            self.read_byte_as_unsigned_int()
-            self.read_byte_as_unsigned_int()
-            faction = self.read_length_ASCII_string() # faction name axis, allies, axis_panzer_elite, allies_commonwealth
-            self.read_4_bytes_as_unsigned_int()
-            self.read_4_bytes_as_unsigned_int()
+    @staticmethod
+    def decode_date(text) -> datetime.datetime | None:
+        "Reads the date in any of the formats that the game writes."
+        afternoon = None  # stays None for 24 hour times
+        # The US format goes first: when its numbers have two digits, only
+        # the AM or PM at the end tells it apart from the European one.
+        if match := US_DATE.match(text):
+            month, day, year, hour, minute = map(int, match.groups()[:5])
+            afternoon = match.group(6) in "Pp"
+        elif match := EURO_DATE.match(text):
+            day, month, year, hour, minute = map(int, match.groups())
+        elif match := ASIAN_DATE.match(text):
+            year, month, day = map(int, match.groups()[:3])
+            hour, minute = map(int, match.groups()[4:])
+            meridiem = (match.group(4) or "").strip()
+            if meridiem in ASIAN_PM:
+                afternoon = True
+            elif meridiem in ASIAN_AM:
+                afternoon = False
+        else:
+            logging.info("Unknown date format: %s", text)
+            return None
 
-            self.playerList.append({'name': userName, 'faction': faction, 'team': team, 'player_type' : player_type})
-
-        self.seek(chunkStart + chunkLength, 0)
-
-    def decode_date(self, timeString) -> datetime:
-        "Processes the date string."
-
-        # 24hr: DD-MM-YYYY HH:mm
-        reEuro = re.compile(r"(\d\d).(\d\d).(\d\d\d\d)\s(\d\d).(\d\d)")
-        match = re.match(reEuro, timeString)
-        if match:
-            logging.info("Euro String")
-            logging.info(match.groups())
-            try:
-                day = int(match.group(1))
-                month = int(match.group(2))
-                year = int(match.group(3))
-                hour = int(match.group(4))
-                minute = int(match.group(5))
-                return datetime.datetime(
-                    year=year,
-                    month=month,
-                    day=day,
-                    hour=hour,
-                    minute=minute
-                )
-            except Exception as e:
-                logging.error(str(e))
-                logging.exception("Exception : ")
-
-        # 12hr: MM/DD/YYYY hh:mm XM *numbers are not 0-padded
-        reUS = re.compile(
-            r"(\d{1,2}).(\d{1,2}).(\d\d\d\d)\s(\d{1,2}).(\d{1,2}).*?(\w)M"
-            )
-        match = re.match(reUS, timeString)
-        if match:
-            logging.info("US Date String")
-            logging.info(match.groups())
-            try:
-                day = int(match.group(2))
-                month = int(match.group(1))
-                year = int(match.group(3))
-                hour = int(match.group(4))
-                minute = int(match.group(5))
-                meridiem = str(match.group(6))
-                if "p" in meridiem.lower():
-                    hour = hour + 12
-                return datetime.datetime(
-                    year=year,
-                    month=month,
-                    day=day,
-                    hour=hour,
-                    minute=minute
-                )
-            except Exception as e:
-                logging.error(str(e))
-                logging.exception("Exception : ")
-
-        # YYYY/MM/DD HH:MM
-        reAsian = re.compile(r"(\d\d\d\d).(\d\d).(\d\d)\s([^\u0000-\u007F]+)\s(\d?\d).(\d\d)")
-        # korean AM/PM 오후 means PM
-        match = re.match(
-            reAsian,
-            timeString
-        )
-        if match:
-            logging.info("Asian Date String")
-            logging.info(match.groups())
-            try:
-                day = int(match.group(3))
-                month = int(match.group(2))
-                year = int(match.group(1))
-                hour = int(match.group(5))
-                minute = int(match.group(6))
-                meridiem = match.group(4)
-                # korean pm
-                if meridiem == "오후":
-                     hour = hour + 12
-                date_time = datetime.datetime(
-                    year=year,
-                    month=month,
-                    day=day,
-                    hour=hour,
-                    minute=minute
-                )
-                return date_time
-            except Exception as e:
-                logging.error(str(e))
-                logging.exception("Exception : ")
+        if afternoon is not None:
+            hour = hour % 12 + (12 if afternoon else 0)
+        try:
+            return datetime.datetime(year, month, day, hour, minute)
+        except ValueError as e:
+            logging.info("Invalid date %s: %s", text, e)
+            return None
 
     def __str__(self) -> str:
-        output = "Data:\n"
-        output += "fileVersion : {}\n".format(self.fileVersion)
-        output += "chunkyVersion : {}\n".format(self.chunkyVersion)
-        output += "randomStart : {}\n".format(self.randomStart)
-        output += "highResources : {}\n".format(self.highResources)
-        output += "VPCount : {}\n".format(self.VPCount)
-        output += "matchType : {}\n".format(self.matchType)
-        output += "localDateString : {}\n".format(self.localDateString)
-        output += "localDate : {}\n".format(self.localDate)
-        output += "unknownDate : {}\n".format(self.unknownDate)
-        output += "replayName : {}\n".format(self.replayName)
-        output += "gameVersion : {}\n".format(self.gameVersion)
-        output += "modName : {}\n".format(self.modName)
-        output += "mapName : {}\n".format(self.mapName)
-        output += "mapNameFull : {}\n".format(self.mapNameFull)
-        output += "mapDescription : {}\n".format(self.mapDescription)
-        output += "mapDescriptionFull : {}\n".format(self.mapDescriptionFull)
-        output += "mapFileName : {}\n".format(self.mapFileName)
-        output += "mapWidth : {}\n".format(self.mapWidth)
-        output += "mapHeight : {}\n".format(self.mapHeight)
-        output += "playerList Size : {}\n".format(len(self.playerList))
-        output += "playerList : {}\n".format(self.playerList)
-        return output
+        names = (
+            "fileVersion", "chunkyVersion", "randomStart", "highResources",
+            "VPCount", "matchType", "localDateString", "localDate",
+            "unknownDate", "replayName", "gameVersion", "modName", "mapName",
+            "mapDescription", "mapFileName", "mapWidth", "mapHeight",
+            "playerList")
+        return "Data:\n" + "".join(
+            f"{name} : {getattr(self, name)}\n" for name in names)
