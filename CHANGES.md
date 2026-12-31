@@ -4,7 +4,7 @@ This describes the differences from the original program, version 5.3.1. It is s
 
 ## How big the improvement is
 
-The original and the new version ran the same test: an 8-player match, checked 5 times. A small program with 400 MB of data stood in for the game.
+The original and the new version ran the same test: an 8-player match, checked 5 times. A small program with 400 MB of data stood in for the game. [How it was tested](#how-it-was-tested) has the details and all results.
 
 | | Original | New | Difference |
 |---|---|---|---|
@@ -14,7 +14,7 @@ The original and the new version ran the same test: an 8-player match, checked 5
 | Requests to the stats server | 41 | 8 | 80% fewer |
 | Handles to the game left open after 10 checks | 10 | 0 | no more leak |
 | Overlay page reloads in 30 s without changes | 3 | 0 | no more flicker |
-| Lines of code | 7,752 | 5,194 | 33% fewer |
+| Lines of code, without the tests | 7,752 | 5,194 | 33% fewer |
 
 The original repeats its work on every check, so its cost grows with the length of the match. The new version does it once, and later checks take a few milliseconds. By that measure, a 30-minute match (180 checks) goes from roughly 16 minutes of processor time to about 1 second. That last figure is calculated, not measured.
 
@@ -104,7 +104,95 @@ Screenshots of all four windows before and after are identical, pixel for pixel.
 - All parts share one set of settings. There used to be several copies that overwrote each other.
 - The six nearly identical blocks for the overlay formats are now one.
 - Code that was unused or commented out is gone.
-- There are 53 automatic tests. Run them with `python -m unittest`.
+- There are 53 automatic tests, described below.
+
+## How it was tested
+
+The testing was done by Claude, on a Linux computer in the cloud without Company of Heroes, OBS or a Twitch login. That is why everything the program talks to was replaced by a stand-in, as described below. All of it was run again on the finished version on 31 December 2026, and the results here include that run.
+
+### The setup
+
+- **Windows on Linux.** The program ran on the Windows edition of Python 3.12, under Wine 9.0. Wine runs Windows programs on Linux, so the Windows parts of the program (reading another program's memory, the window) were really used. Only the overlay page and the Twitch connection were tested directly on Linux.
+- **A stand-in for the game.** A small program named `RelicCOH.exe` keeps its data in the same places as the game: the same chains of memory addresses, a replay of the match, and a record with the Steam number and name of each player. The rest is 400 MB of meaningless numbers, so that there is a realistic amount to search. It can be told to go to the menu, start a match, start the next match or close.
+- **A stand-in for the stats server.** It answers each request after 0.02 seconds with made-up results. Real requests usually take longer.
+- **Made-up players and replays.** The names include difficult ones: `Bob` next to `Bobby`, `Åke`, `한국인`, and `<b>evil</b>`, which must not end up as code in the overlay.
+
+### Speed and memory
+
+The original and the new version went through the same steps, one version at a time:
+
+1. 5 checks in the menu.
+2. 5 checks in a match of 8 human players.
+3. A new match with 2 players that starts between two checks, then 2 checks.
+4. Back to the menu, then 1 check.
+5. Another match, then 1 check.
+6. The game closes in the middle of that match, then 2 checks.
+
+The checks were started right after each other instead of every 10 seconds, so waiting time is not counted. For each step the test noted the processor time, the longest check, the number of stats requests, the highest memory use, and how many times the game was opened without being closed again. The new version keeps it open once while the game runs, and closes it when the game does.
+
+These are all the results for step 2. The table at the top uses rounded, typical values from them.
+
+| Run | Processor time | Longest check | Requests | Peak memory |
+|---|---|---|---|---|
+| Original 1 | 26.17 s | 8.91 s | 41 | 864 MB |
+| Original 2 | 28.21 s | 9.60 s | 41 | 864 MB |
+| Original 3 | 27.52 s | 10.13 s | 41 | 864 MB |
+| New 1 | 0.27 s | 0.78 s | 8 | 61 MB |
+| New 2 | 0.31 s | 0.83 s | 8 | 60 MB |
+| New 3 | 0.32 s | 0.84 s | 8 | 60 MB |
+| New 4 | 0.34 s | 0.89 s | 8 | 60 MB |
+| New 5 | 0.37 s | 1.03 s | 8 | 61 MB |
+
+The other steps showed whether the overlay was right:
+
+| Step | Original | New |
+|---|---|---|
+| 8-player match | 8 players shown | 8 players shown |
+| Next match, with 2 players | still the 8 old players | the 2 new players |
+| Back to the menu | cleared | cleared |
+| Game closed during a match | not cleared | cleared |
+
+### The overlay
+
+- **Same content.** Both versions wrote the overlay for the same 8 players. Apart from the way slashes, quotes, spaces and empty blocks are written, the only differences are the script that reloads the page and the link to the CSS file.
+- **Reloading.** Both pages were opened in Chromium for 31 seconds while nothing changed. The original reloaded 3 times, the new one 0 times. When a player changed, the new page reloaded once and showed the new name. A change in the CSS file showed up too.
+
+### The window
+
+- **Same look.** The main window and the three option windows were opened in both versions with the same settings. Screenshots of 1600 x 1200 pixels were compared pixel by pixel, with 0 differences.
+- **Same parts.** The size, position, text and options of all 192 parts of these windows were compared as well. Two things differ: the corrected faction names in one list, and how 13 text fields check what you type internally.
+- **Using it.** A script used the real window like a person would, and all 24 checks passed. It changed the name and Steam number, tried an invalid number, used Mirror, the variable buttons and Test, opened the stats page, closed the options in the middle of an edit, turned the web server on and off, tried a port that was already in use, loaded a preferences file, tried to connect to a Twitch server that could not be reached, wrote 5,000 lines to the console and looked at the hover text. At the end, File > Exit closed the program in 2.1 seconds with nothing left running.
+
+### Twitch
+
+A local server played the part of Twitch, with the same kind of encryption. The bot logged in, joined the channel, received 3,000 messages in one go, answered the "are you still there" check, sent a message and closed properly. When the server had a certificate that could not be trusted, the bot refused to connect and did not send the key.
+
+### Automatic tests
+
+There are 53 small tests in the `tests` folder. All of them pass on Linux (Python 3.13) and on Windows Python 3.12 under Wine.
+
+| File | Tests | What is checked |
+|---|---|---|
+| `test_game.py` | 13 | Finding players once per match, similar names, computer players, the end of a match, a crash, the next match, a stats server that is down or refuses, watching a replay, the messages to Twitch |
+| `test_network.py` | 11 | Which files the web server gives out, ports in use, and Twitch: login, commands, messages that arrive in pieces, reconnecting, a refused login, closing |
+| `test_pages.py` | 12 | The overlay and stats pages: teams, ranks, empty teams, player names with code in them, when the page has to reload |
+| `test_replay_parser.py` | 5 | Reading a replay, 10 ways to write a date, replays cut off at many places, and 3,000 randomly damaged replays that must not hang or crash the program |
+| `test_settings.py` | 12 | Damaged settings files and files from another version, saving, the Steam number, Steam folders, map names, and that the built-in Twitch key is still there |
+
+To run them yourself, open a command prompt in the program's folder and type:
+
+```
+pip install -r requirements.txt
+python -m unittest
+```
+
+The other tests used temporary scripts that are not part of this project.
+
+### What these tests can't show
+
+- The stand-in game was built from what the original code expects. If the real game stores something differently, these tests would not notice.
+- The replays were made up as well. No replay file from a real match was used.
+- Wine is not the same as Windows, so the times will be different on your PC.
 
 ## Not tested
 
